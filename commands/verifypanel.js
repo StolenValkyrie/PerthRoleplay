@@ -23,6 +23,7 @@ const {
 
 const DOCK_API = 'https://api.docksys.xyz';
 const DOCK_SITE = 'https://docksys.xyz';
+const UNVERIFIED_ROLE_ID = '1566066035084234766';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -392,6 +393,13 @@ async function onContinue(interaction) {
     return interaction.editReply(
       editPayload(errorView('I could not give you your roles. Please tell a staff member.'))
     );
+  }
+
+  // Remove the Unverified role. This doesn't block verification if it fails.
+  if (member.roles.cache.has(UNVERIFIED_ROLE_ID)) {
+    await member.roles
+      .remove(UNVERIFIED_ROLE_ID, 'Verified with Dock')
+      .catch((error) => console.error('[verify] Could not remove Unverified role:', error));
   }
 
   await interaction.editReply(
