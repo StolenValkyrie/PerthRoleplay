@@ -17,13 +17,13 @@ module.exports = {
   // BANNERS - REPLACE THESE WITH YOUR NEW ONES
   // ==========================================
   banners: {
-    verify: placeholder('Verification'),
-    dashboard: placeholder('Dashboard'),
-    support: placeholder('Support Panel'),
-    ticket: placeholder('Ticket'),
-    session: placeholder('Session'),
-    promotion: placeholder('Promotion'),
-    infraction: placeholder('Infraction'),
+    verify: placeholder('https://cdn.phototourl.com/member/2026-12-15-e733235c-c7ac-4c43-b6c5-30b5fe72104e.png'),
+    dashboard: placeholder('https://cdn.phototourl.com/member/2026-12-15-ad8e1f84-5d31-4c58-be2e-93d0175b46be.png'),
+    support: placeholder('https://cdn.phototourl.com/member/2026-12-15-e0b2f308-c44c-4481-8ff7-9f131fcb7402.png'),
+    ticket: placeholder('https://cdn.phototourl.com/member/2026-12-15-e0b2f308-c44c-4481-8ff7-9f131fcb7402.png'),
+    session: placeholder('https://cdn.phototourl.com/member/2026-12-15-34581943-0442-48f1-b4a5-a16f5654b8be.png'),
+    promotion: placeholder('https://cdn.phototourl.com/member/2026-12-15-82f197dd-f84a-4f37-addf-c538bdacd036.png'),
+    infraction: placeholder('https://cdn.phototourl.com/member/2026-12-15-7cb5a9a1-14cd-4b48-afbd-c354812ead1c.png'),
   },
 
   // Roles that count as staff for /promote, /infract, /session and partnership decisions. Administrators always count.
@@ -86,9 +86,9 @@ module.exports = {
     // CHECK THESE: the role IDs were carried over from the old ticket types.
     types: {
       general:         { label: 'General',          roleIds: ['1566066035189354590'] }, // was General
-      highrank:        { label: 'High Rankings',    roleIds: ['1566066035189354588'] }, // was Management
-      directives:      { label: 'Directives',       roleIds: ['1566066035189354591'] }, // was Directive
-      internalaffairs: { label: 'Internal Affairs', roleIds: ['1566066035189354589'] }, // was Supervisory
+      highrank:        { label: 'High Rankings',    roleIds: ['1566066035218448454'] }, // was Management
+      directives:      { label: 'Directives',       roleIds: ['1566066035235360925'] }, // was Directive
+      internalaffairs: { label: 'Internal Affairs', roleIds: ['1566066035180961842'] }, // was Supervisory
     },
   },
 };
