@@ -9,7 +9,7 @@ const {
   TextInputStyle,
 } = require('discord.js');
 
-const config = require('../config');
+const config = require('../lib/config');
 
 const {
   V2,
