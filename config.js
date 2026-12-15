@@ -22,7 +22,7 @@ module.exports = {
     promotion: 'https://cdn.phototourl.com/member/2026-12-15-82f197dd-f84a-4f37-addf-c538bdacd036.png',
     infraction: 'https://cdn.phototourl.com/member/2026-12-15-7cb5a9a1-14cd-4b48-afbd-c354812ead1c.png',
     // Paste your security channel banner link here
-    security: '',
+    security: 'https://cdn.phototourl.com/member/2026-12-15-32d9ba38-db1a-4e10-87ba-6e3c5afae11a.png',
   },
 
   // Roles that count as staff for /promote, /infract, /session and partnership decisions. Administrators always count.
