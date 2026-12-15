@@ -1,4 +1,3 @@
-
 require('dotenv').config();
 const fs = require('node:fs');
 const path = require('node:path');
@@ -8,11 +7,13 @@ const {
   Collection,
   Events,
   GatewayIntentBits,
-  MessageFlags,
   REST,
   Routes,
   ActivityType,
 } = require('discord.js');
+
+const config = require('./config');
+const { notice, payload } = require('./lib/helpers');
 
 const { BOT_TOKEN, CLIENT_ID, GUILD_ID } = process.env;
 
@@ -25,15 +26,22 @@ if (!BOT_TOKEN || !CLIENT_ID || !GUILD_ID) {
 // INTENTS
 // ==========================================
 
+// MessageContent is a privileged intent. Turn it on in the Discord Developer Portal
+// (Bot > Privileged Gateway Intents > Message Content Intent) or prefix commands will not work.
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds],
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+  ],
 });
 
 // ==========================================
 // COLLECTIONS
 // ==========================================
 
-client.commands = new Collection();
+client.commands = new Collection();       // slash commands
+client.prefixCommands = new Collection(); // prefix commands (>name)
 client.buttons = new Collection();
 client.modals = new Collection();
 client.selects = new Collection();
@@ -73,7 +81,7 @@ function updateBotStatus() {
         name: 'Perth Roleplay',
         type: ActivityType.Playing,
       },
-      ...listeningStatuses.map(name => ({
+      ...listeningStatuses.map((name) => ({
         name,
         type: ActivityType.Listening,
       })),
@@ -97,28 +105,45 @@ function updateBotStatus() {
 // LOAD COMMANDS
 // ==========================================
 
+// A command file can export:
+//   data + execute     -> a slash command
+//   prefixCommands     -> { name: async (message, args, rest) => {} } prefix commands
+//   buttons / modals / selects / ready
 const commandsPath = path.join(__dirname, 'commands');
+const loaded = [];
 
-for (const file of fs.readdirSync(commandsPath).filter(f => f.endsWith('.js'))) {
+for (const file of fs.readdirSync(commandsPath).filter((f) => f.endsWith('.js'))) {
   const command = require(path.join(commandsPath, file));
 
-  if ('data' in command && 'execute' in command) {
-    client.commands.set(command.data.name, command);
+  const hasSlash = 'data' in command && 'execute' in command;
+  const prefixes = Object.entries(command.prefixCommands ?? {});
 
-    for (const [id, handler] of Object.entries(command.buttons ?? {})) {
-      client.buttons.set(id, handler);
-    }
-
-    for (const [id, handler] of Object.entries(command.modals ?? {})) {
-      client.modals.set(id, handler);
-    }
-
-    for (const [id, handler] of Object.entries(command.selects ?? {})) {
-      client.selects.set(id, handler);
-    }
-  } else {
-    console.warn(`[WARN] ${file} is missing "data" or "execute".`);
+  if (!hasSlash && !prefixes.length) {
+    console.warn(`[WARN] ${file} has no slash command ("data" + "execute") or "prefixCommands".`);
+    continue;
   }
+
+  if (hasSlash) {
+    client.commands.set(command.data.name, command);
+  }
+
+  for (const [name, handler] of prefixes) {
+    client.prefixCommands.set(name.toLowerCase(), handler);
+  }
+
+  for (const [id, handler] of Object.entries(command.buttons ?? {})) {
+    client.buttons.set(id, handler);
+  }
+
+  for (const [id, handler] of Object.entries(command.modals ?? {})) {
+    client.modals.set(id, handler);
+  }
+
+  for (const [id, handler] of Object.entries(command.selects ?? {})) {
+    client.selects.set(id, handler);
+  }
+
+  loaded.push({ file, command });
 }
 
 // ==========================================
@@ -127,7 +152,7 @@ for (const file of fs.readdirSync(commandsPath).filter(f => f.endsWith('.js'))) 
 
 async function registerCommands() {
   const rest = new REST().setToken(BOT_TOKEN);
-  const body = client.commands.map(command => command.data.toJSON());
+  const body = client.commands.map((command) => command.data.toJSON());
 
   await rest.put(
     Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
@@ -154,14 +179,11 @@ client.once(Events.ClientReady, async (c) => {
     console.error('Failed to register commands:', error);
   }
 
-  for (const command of client.commands.values()) {
+  for (const { file, command } of loaded) {
     try {
       await command.ready?.(c);
     } catch (error) {
-      console.error(
-        `ready() failed for /${command.data.name}:`,
-        error
-      );
+      console.error(`ready() failed for ${file}:`, error);
     }
   }
 });
@@ -176,12 +198,15 @@ async function run(interaction, handler) {
   } catch (error) {
     console.error(error);
 
-    const msg = {
-      content: 'Something went wrong. Please try again.',
-      flags: MessageFlags.Ephemeral,
-    };
+    const alreadyReplied = interaction.replied || interaction.deferred;
 
-    if (interaction.replied || interaction.deferred) {
+    // The first reply gets the footer, follow-ups do not.
+    const msg = payload(
+      notice('Something went wrong. Please try again.', { footer: !alreadyReplied }),
+      { ephemeral: true }
+    );
+
+    if (alreadyReplied) {
       await interaction.followUp(msg).catch(() => {});
     } else {
       await interaction.reply(msg).catch(() => {});
@@ -192,7 +217,7 @@ async function run(interaction, handler) {
 const findHandler = (map, customId) =>
   map.get(customId) ?? map.get(customId.split(':')[0]);
 
-client.on(Events.InteractionCreate, async interaction => {
+client.on(Events.InteractionCreate, async (interaction) => {
   let handler;
 
   if (interaction.isChatInputCommand()) {
@@ -207,6 +232,37 @@ client.on(Events.InteractionCreate, async interaction => {
 
   if (handler) {
     await run(interaction, handler);
+  }
+});
+
+// ==========================================
+// PREFIX COMMAND HANDLING
+// ==========================================
+
+client.on(Events.MessageCreate, async (message) => {
+  if (message.author.bot || !message.guild) return;
+  if (!message.content.startsWith(config.prefix)) return;
+
+  const raw = message.content.slice(config.prefix.length).trim();
+  if (!raw) return;
+
+  const name = raw.split(/\s+/)[0].toLowerCase();
+  const handler = client.prefixCommands.get(name);
+
+  if (!handler) return;
+
+  // rest keeps the original spacing and line breaks, args is rest split on spaces
+  const rest = raw.slice(name.length).trim();
+  const args = rest ? rest.split(/\s+/) : [];
+
+  try {
+    await handler(message, args, rest);
+  } catch (error) {
+    console.error(`[prefix] ${name} failed:`, error);
+
+    await message
+      .reply(payload(notice('Something went wrong. Please try again.')))
+      .catch(() => {});
   }
 });
 

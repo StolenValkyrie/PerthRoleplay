@@ -1,22 +1,24 @@
-
 const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  MessageFlags,
   SlashCommandBuilder,
 } = require('discord.js');
 
 const config = require('../config');
 
 const {
+  V2,
   card,
+  notice,
+  payload,
+  editPayload,
+  reply,
+  msgReply,
   isStaff,
   loadStore,
   saveStore,
 } = require('../lib/helpers');
-
-const IMAGE = 'https://cdn.phototourl.com/member/2026-10-31-d718cf04-bbb9-45a5-82ab-32a224382129.png';
 
 const UPDATE_MS = 60 * 1000;
 
@@ -25,7 +27,6 @@ let S = loadStore('session') || {};
 const save = () => saveStore('session', S);
 
 const ping = () => `<@&${config.sessionPingRoleId}>`;
-const V2 = MessageFlags.IsComponentsV2;
 
 // ==========================================
 // ROBLOX GAME INFO
@@ -78,9 +79,11 @@ async function getGameInfo() {
 // MESSAGE BUILDERS
 // ==========================================
 
+const banner = () => config.banners.session;
+
 function buildVote(count, target) {
   return card({
-    top: IMAGE,
+    top: banner(),
     text: `# Session Vote\nVote for a session to occur today!\n\n${ping()}`,
     rows: [
       new ActionRowBuilder().addComponents(
@@ -95,7 +98,7 @@ function buildVote(count, target) {
 
 function buildStart(count, ended = false) {
   return card({
-    top: IMAGE,
+    top: banner(),
     text:
       '# Session Start\nA session has started up! Join for some amazing roleplays and a great time!\n\n' +
       `${ping()} @here`,
@@ -103,11 +106,7 @@ function buildStart(count, ended = false) {
       new ActionRowBuilder().addComponents(
         new ButtonBuilder()
           .setCustomId('session_count')
-          .setLabel(
-            ended
-              ? 'Session ended'
-              : `${count ?? '?'} Members In-Game`
-          )
+          .setLabel(ended ? 'Session ended' : `${count ?? '?'} Members In-Game`)
           .setStyle(ButtonStyle.Secondary)
           .setDisabled(true),
 
@@ -123,7 +122,7 @@ function buildStart(count, ended = false) {
 
 function buildStop(peak) {
   return card({
-    top: IMAGE,
+    top: banner(),
     text:
       '# Session Stop\nThank you for joining our session today! ' +
       `We reached a peak of ${peak ?? 'N/A'}! Please wait for our next session as the server may be down.`,
@@ -204,10 +203,7 @@ async function startSession(channel) {
 async function stopSession(client) {
   const info = await getGameInfo();
 
-  const peak = Math.max(
-    S.peak ?? 0,
-    info?.playing ?? 0
-  );
+  const peak = Math.max(S.peak ?? 0, info?.playing ?? 0);
 
   const channel = await client.channels.fetch(S.channelId);
 
@@ -223,9 +219,7 @@ async function stopSession(client) {
   }
 
   await channel.send({
-    components: [
-      buildStop(config.robloxPlaceId ? peak : null),
-    ],
+    components: [buildStop(config.robloxPlaceId ? peak : null)],
     flags: V2,
   });
 
@@ -294,15 +288,11 @@ module.exports = {
     )
 
     .addSubcommand((s) =>
-      s
-        .setName('start')
-        .setDescription('Start a session right now')
+      s.setName('start').setDescription('Start a session right now')
     )
 
     .addSubcommand((s) =>
-      s
-        .setName('stop')
-        .setDescription('End the current session')
+      s.setName('stop').setDescription('End the current session')
     ),
 
   // ========================================
@@ -311,10 +301,7 @@ module.exports = {
 
   async execute(interaction) {
     if (!isStaff(interaction.member)) {
-      return interaction.reply({
-        content: 'You do not have permission to use this.',
-        flags: MessageFlags.Ephemeral,
-      });
+      return reply(interaction, 'You do not have permission to use this.');
     }
 
     const sub = interaction.options.getSubcommand();
@@ -322,125 +309,94 @@ module.exports = {
     if (sub === 'vote') {
       const target = interaction.options.getInteger('votes');
 
-      const result = await postVote(
-        interaction.channel,
-        target
-      );
+      const result = await postVote(interaction.channel, target);
 
-      return interaction.reply({
-        content: result.message,
-        flags: MessageFlags.Ephemeral,
-      });
+      return reply(interaction, result.message);
     }
 
     if (sub === 'start') {
       if (S.active) {
-        return interaction.reply({
-          content: 'A session is already running.',
-          flags: MessageFlags.Ephemeral,
-        });
+        return reply(interaction, 'A session is already running.');
       }
 
-      await interaction.deferReply({
-        flags: MessageFlags.Ephemeral,
-      });
+      await reply(interaction, 'Starting the session...');
 
       await startSession(interaction.channel);
 
-      return interaction.editReply('Session started.');
+      return interaction.editReply(editPayload(notice('Session started.')));
     }
 
     if (sub === 'stop') {
       if (!S.active) {
-        return interaction.reply({
-          content: 'There is no session running.',
-          flags: MessageFlags.Ephemeral,
-        });
+        return reply(interaction, 'There is no session running.');
       }
 
-      await interaction.deferReply({
-        flags: MessageFlags.Ephemeral,
-      });
+      await reply(interaction, 'Stopping the session...');
 
       await stopSession(interaction.client);
 
-      return interaction.editReply('Session stopped.');
+      return interaction.editReply(editPayload(notice('Session stopped.')));
     }
   },
 
   // ========================================
-  // PREFIX COMMAND
+  // PREFIX COMMAND: >session vote 10 | start | stop
   // ========================================
 
-  async prefix(message, args) {
-    if (!isStaff(message.member)) {
-      return message.reply(
-        'You do not have permission to use this.'
-      );
-    }
+  prefixCommands: {
+    async session(message, args) {
+      if (!isStaff(message.member)) {
+        return msgReply(message, 'You do not have permission to use this.');
+      }
 
-    const sub = args[0]?.toLowerCase();
+      const sub = args[0]?.toLowerCase();
 
-    if (!sub || !['vote', 'start', 'stop'].includes(sub)) {
-      return message.reply(
-        'Usage:\n' +
-        '`^session vote 10`\n' +
-        '`^session start`\n' +
-        '`^session stop`'
-      );
-    }
-
-    // VOTE
-    if (sub === 'vote') {
-      const target = Number(args[1]);
-
-      if (
-        !Number.isInteger(target) ||
-        target < 1 ||
-        target > 100
-      ) {
-        return message.reply(
-          'Please provide a vote target between 1 and 100.\nExample: `^session vote 10`'
+      if (!sub || !['vote', 'start', 'stop'].includes(sub)) {
+        return msgReply(
+          message,
+          'Usage:\n' +
+            '`>session vote 10`\n' +
+            '`>session start`\n' +
+            '`>session stop`'
         );
       }
 
-      const result = await postVote(
-        message.channel,
-        target
-      );
+      // VOTE
+      if (sub === 'vote') {
+        const target = Number(args[1]);
 
-      return message.reply(result.message);
-    }
+        if (!Number.isInteger(target) || target < 1 || target > 100) {
+          return msgReply(
+            message,
+            'Please provide a vote target between 1 and 100.\nExample: `>session vote 10`'
+          );
+        }
 
-    // START
-    if (sub === 'start') {
-      if (S.active) {
-        return message.reply(
-          'A session is already running.'
-        );
+        const result = await postVote(message.channel, target);
+
+        return msgReply(message, result.message);
       }
 
-      await message.reply('Starting session...');
+      // START
+      if (sub === 'start') {
+        if (S.active) {
+          return msgReply(message, 'A session is already running.');
+        }
 
-      await startSession(message.channel);
+        await msgReply(message, 'Starting session...');
 
-      return;
-    }
+        return startSession(message.channel);
+      }
 
-    // STOP
-    if (sub === 'stop') {
+      // STOP
       if (!S.active) {
-        return message.reply(
-          'There is no session running.'
-        );
+        return msgReply(message, 'There is no session running.');
       }
 
-      await message.reply('Stopping session...');
+      await msgReply(message, 'Stopping session...');
 
-      await stopSession(message.client);
-
-      return;
-    }
+      return stopSession(message.client);
+    },
   },
 
   // ========================================
@@ -449,14 +405,8 @@ module.exports = {
 
   buttons: {
     session_vote: async (interaction) => {
-      if (
-        !S.voteMessageId ||
-        interaction.message.id !== S.voteMessageId
-      ) {
-        return interaction.reply({
-          content: 'This vote has ended.',
-          flags: MessageFlags.Ephemeral,
-        });
+      if (!S.voteMessageId || interaction.message.id !== S.voteMessageId) {
+        return reply(interaction, 'This vote has ended.');
       }
 
       S.voters ||= [];
@@ -484,31 +434,32 @@ module.exports = {
 
       save();
 
-      return interaction.update({
-        components: [
-          buildVote(S.voters.length, S.voteTarget),
-        ],
-        flags: V2,
-      });
+      return interaction.update(
+        editPayload(buildVote(S.voters.length, S.voteTarget))
+      );
     },
 
     session_info: async (interaction) => {
-      await interaction.deferReply({
-        flags: MessageFlags.Ephemeral,
-      });
+      await interaction.reply(
+        payload(notice('Getting the server info...'), { ephemeral: true })
+      );
 
       const info = await getGameInfo();
 
       if (!info) {
         return interaction.editReply(
-          'Server info is not available right now.'
+          editPayload(notice('Server info is not available right now.'))
         );
       }
 
       return interaction.editReply(
-        `**${info.name}**\n` +
-        `Players: ${info.playing}/${info.maxPlayers}\n` +
-        `https://www.roblox.com/games/${config.robloxPlaceId}`
+        editPayload(
+          notice(
+            `**${info.name}**\n` +
+              `Players: ${info.playing}/${info.maxPlayers}\n` +
+              `https://www.roblox.com/games/${config.robloxPlaceId}`
+          )
+        )
       );
     },
   },

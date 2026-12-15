@@ -1,10 +1,8 @@
+const { SlashCommandBuilder } = require('discord.js');
 
 const {
-  MessageFlags,
-  SlashCommandBuilder,
-} = require('discord.js');
-
-const {
+  reply,
+  msgReply,
   isStaff,
   loadStore,
   truncate,
@@ -12,7 +10,7 @@ const {
 
 function getPromotions(userId) {
   return Object.values(loadStore('promotions'))
-    .filter(record => record.userId === userId)
+    .filter((record) => record.userId === userId)
     .sort((a, b) => b.date - a.date);
 }
 
@@ -23,13 +21,13 @@ function formatPromotions(user, records) {
 
   const lines = records
     .slice(0, 10)
-    .map(record =>
-      `\`${record.id}\` <t:${record.date}:d> to **${record.rankName}** by <@${record.staffId}>: ${truncate(record.reason, 80)}`
+    .map(
+      (record) =>
+        `\`${record.id}\` <t:${record.date}:d> to **${record.rankName}** by <@${record.staffId}>: ${truncate(record.reason, 80)}`
     );
 
-  const more = records.length > 10
-    ? `\nShowing the latest 10 of ${records.length}.`
-    : '';
+  const more =
+    records.length > 10 ? `\nShowing the latest 10 of ${records.length}.` : '';
 
   return (
     `**Promotions for <@${user.id}>** (${records.length})\n` +
@@ -37,59 +35,52 @@ function formatPromotions(user, records) {
   );
 }
 
+async function resolveUser(message, argument) {
+  const mentionedUser = message.mentions.users.first();
+
+  if (mentionedUser) return mentionedUser;
+  if (!argument) return null;
+
+  const userId = argument.replace(/[<@!>]/g, '');
+
+  if (!/^\d{17,20}$/.test(userId)) return null;
+
+  return message.client.users.fetch(userId).catch(() => null);
+}
+
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('promotions')
     .setDescription("View a member's promotions")
-    .addUserOption(option =>
-      option
-        .setName('user')
-        .setDescription('Member to look up')
-        .setRequired(true)
+    .addUserOption((option) =>
+      option.setName('user').setDescription('Member to look up').setRequired(true)
     ),
 
+  // Slash: /promotions
   async execute(interaction) {
     if (!isStaff(interaction.member)) {
-      return interaction.reply({
-        content: 'You do not have permission to use this.',
-        flags: MessageFlags.Ephemeral,
-      });
+      return reply(interaction, 'You do not have permission to use this.');
     }
 
     const user = interaction.options.getUser('user');
-    const records = getPromotions(user.id);
 
-    return interaction.reply({
-      content: formatPromotions(user, records),
-      flags: MessageFlags.Ephemeral,
-      allowedMentions: { parse: [] },
-    });
+    return reply(interaction, formatPromotions(user, getPromotions(user.id)));
   },
 
-  async prefix(message, args) {
-    if (!isStaff(message.member)) {
-      return message.reply(
-        'You do not have permission to use this.'
-      );
-    }
+  // Prefix: >promotions @user
+  prefixCommands: {
+    async promotions(message, args) {
+      if (!isStaff(message.member)) {
+        return msgReply(message, 'You do not have permission to use this.');
+      }
 
-    const user =
-      message.mentions.users.first() ||
-      (args[0] ? await message.client.users.fetch(
-        args[0].replace(/[<@!>]/g, '')
-      ).catch(() => null) : null);
+      const user = await resolveUser(message, args[0]);
 
-    if (!user) {
-      return message.reply(
-        'Usage: `^promotions @user`'
-      );
-    }
+      if (!user) {
+        return msgReply(message, 'Usage: `>promotions @user`\nYou can also provide a user ID.');
+      }
 
-    const records = getPromotions(user.id);
-
-    return message.reply({
-      content: formatPromotions(user, records),
-      allowedMentions: { parse: [] },
-    });
+      return msgReply(message, formatPromotions(user, getPromotions(user.id)));
+    },
   },
 };

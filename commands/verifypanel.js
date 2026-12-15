@@ -1,26 +1,28 @@
-
 const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  ContainerBuilder,
-  MediaGalleryBuilder,
-  MediaGalleryItemBuilder,
-  MessageFlags,
   PermissionFlagsBits,
-  SeparatorBuilder,
-  SeparatorSpacingSize,
-  SlashCommandBuilder,
-  TextDisplayBuilder,
 } = require('discord.js');
 
-const TOP_IMAGE = 'https://cdn.phototourl.com/member/2026-10-31-3cf39f6e-c9db-490f-b0b7-95fefbdc7265.png';
-const BOTTOM_IMAGE = 'https://cdn.phototourl.com/member/2026-10-31-cdfc75cc-0456-4886-9a51-a14e1563d9bf.png';
+const config = require('../config');
+
+const {
+  SEP,
+  V2,
+  build,
+  card,
+  notice,
+  payload,
+  editPayload,
+  reply,
+  msgReply,
+  isAdmin,
+  when,
+} = require('../lib/helpers');
 
 const DOCK_API = 'https://api.docksys.xyz';
-const MAX_WAIT_MS = 10 * 60 * 1000;
-
-const tracking = new Set();
+const DOCK_SITE = 'https://docksys.xyz';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -52,297 +54,434 @@ async function dock(method, path, body) {
       continue;
     }
 
-    return {
-      ok: res.ok,
-      status: res.status,
-      json,
-    };
+    return { ok: res.ok, status: res.status, json };
   }
 
-  return {
-    ok: false,
-    status: 429,
-    json: null,
-  };
+  return { ok: false, status: 429, json: null };
+}
+
+// Dock's response shape for a found link is not documented in the code I was given,
+// so this checks the most likely field names. If verification says it could not read
+// the account, check the console: the raw Dock response is printed there.
+function robloxIdFrom(json) {
+  const d = json?.data ?? json ?? {};
+
+  const candidates = [
+    d.robloxId,
+    d.robloxUserId,
+    d.roblox?.id,
+    d.roblox?.userId,
+    d.account?.robloxId,
+    d.result?.robloxId,
+    d.userId,
+  ];
+
+  const found = candidates.find(
+    (v) => v !== undefined && v !== null && /^\d+$/.test(String(v))
+  );
+
+  return found ? String(found) : null;
+}
+
+// Returns { status: 'linked', robloxId } | { status: 'none' } | { status: 'error' }
+async function lookupLink(user, guildId) {
+  const res = await dock(
+    'GET',
+    `/v2/discord?discordId=${user.id}&guildId=${guildId}`
+  );
+
+  if (res.ok) {
+    const robloxId = robloxIdFrom(res.json);
+
+    if (!robloxId) {
+      console.error(
+        '[verify] Dock found a link but no Roblox ID could be read. Response:',
+        JSON.stringify(res.json)
+      );
+      return { status: 'error' };
+    }
+
+    return { status: 'linked', robloxId };
+  }
+
+  if (res.json?.error?.code === 'LINK_NOT_FOUND') {
+    return { status: 'none' };
+  }
+
+  console.error('[verify] Dock lookup failed:', res.status, JSON.stringify(res.json));
+  return { status: 'error' };
 }
 
 // ==========================================
-// VERIFICATION HELPERS
+// ROBLOX API
 // ==========================================
 
-async function giveVerifiedRole(interaction) {
-  const member = await interaction.guild.members.fetch(
-    interaction.user.id
-  );
-
-  await member.roles.add(
-    process.env.VERIFIED_ROLE_ID,
-    'Verified with Dock'
-  );
+// Returns { id, name, displayName, created } or null
+async function getRobloxUser(id) {
+  try {
+    const res = await fetch(`https://users.roblox.com/v1/users/${id}`);
+    if (!res.ok) return null;
+    return await res.json();
+  } catch (error) {
+    console.error('[verify] Roblox user lookup failed:', error.message);
+    return null;
+  }
 }
 
-function linkRow(url) {
-  return new ActionRowBuilder().addComponents(
+async function getRobloxHeadshot(id) {
+  try {
+    const res = await fetch(
+      `https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=${id}&size=150x150&format=Png&isCircular=false`
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    return json.data?.[0]?.imageUrl ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// ==========================================
+// DISCORD PROFILE PICTURE EMOJI
+// ==========================================
+
+// Makes (or reuses) a bot emoji of the user's profile picture.
+async function avatarEmoji(client, user) {
+  try {
+    const emojis = await client.application.emojis.fetch();
+    const hash = (user.avatar ?? 'default').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8);
+    const name = `p_${user.id}_${hash}`;
+
+    let emoji = emojis.find((e) => e.name === name);
+
+    if (!emoji) {
+      // Bots can hold 2000 emojis, so clear some old profile picture ones first.
+      const old = emojis.filter((e) => e.name.startsWith('p_'));
+      if (old.size >= 1500) {
+        for (const e of [...old.values()].slice(0, 100)) {
+          await e.delete().catch(() => {});
+        }
+      }
+
+      emoji = await client.application.emojis.create({
+        attachment: user.displayAvatarURL({ extension: 'png', size: 128, forceStatic: true }),
+        name,
+      });
+    }
+
+    return emoji.toString();
+  } catch (error) {
+    console.error('[verify] Could not create avatar emoji:', error.message);
+    return '';
+  }
+}
+
+// ==========================================
+// VIEWS
+// ==========================================
+
+function notFoundView(emoji, user) {
+  const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
-      .setLabel('Verify with Dock')
+      .setLabel('Verify Account')
       .setStyle(ButtonStyle.Link)
-      .setURL(url)
+      .setURL(DOCK_SITE)
   );
+
+  return build([
+    '# Account Not Found\n' +
+      `No account linked for ${emoji} [${user.username}](https://discord.com/users/${user.id})\n\n` +
+      'Click **Verify Account** to link your Roblox Account.',
+    SEP,
+    row,
+  ]);
+}
+
+function continueView(rbx, headshot) {
+  const text =
+    `# ${rbx.name}\n` +
+    `You are linked to ${rbx.name} (${rbx.id}).\n` +
+    `Would you like to continue as ${rbx.name}?`;
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('verify_continue')
+      .setLabel('Continue')
+      .setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setLabel('Change Account')
+      .setStyle(ButtonStyle.Link)
+      .setURL(DOCK_SITE)
+  );
+
+  return build([
+    headshot ? { section: text, thumbnail: headshot } : text,
+    SEP,
+    row,
+  ]);
+}
+
+function alreadyVerifiedView(rbx) {
+  const who = rbx ? rbx.name : 'your Roblox account';
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('verify_change_yes')
+      .setLabel('Yes')
+      .setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId('verify_change_cancel')
+      .setLabel('Cancel')
+      .setStyle(ButtonStyle.Danger)
+  );
+
+  return build([
+    `You are already verified with ${who}, would you like to change accounts?`,
+    SEP,
+    row,
+  ]);
+}
+
+const errorView = (text) => notice(text);
+
+// Works out which container to show for the person pressing Verify
+async function resolveView(interaction, { skipVerified = false } = {}) {
+  const { user, guild, client } = interaction;
+
+  if (!process.env.DOCK_API_KEY) {
+    console.error('[verify] Missing DOCK_API_KEY.');
+    return errorView('Verification is not set up yet. Please tell a staff member.');
+  }
+
+  const member = await guild.members.fetch(user.id);
+  const link = await lookupLink(user, guild.id);
+
+  if (link.status === 'error') {
+    return errorView('Something went wrong checking your account. Please try again in a moment.');
+  }
+
+  const rbx = link.status === 'linked' ? await getRobloxUser(link.robloxId) : null;
+
+  if (link.status === 'linked' && !rbx) {
+    return errorView('Could not load your Roblox account. Please try again in a moment.');
+  }
+
+  if (!skipVerified && member.roles.cache.has(config.verify.verifiedRoleId)) {
+    return alreadyVerifiedView(rbx);
+  }
+
+  if (link.status === 'none') {
+    return notFoundView(await avatarEmoji(client, user), user);
+  }
+
+  return continueView(rbx, await getRobloxHeadshot(rbx.id));
 }
 
 // ==========================================
-// VERIFY BUTTON
+// VERIFICATION LOG
+// ==========================================
+
+function buildLog(member, rbx) {
+  const user = member.user;
+
+  const text =
+    '# Member Verified\n' +
+    '### Discord\n' +
+    `Username: ${user.username}\n` +
+    `Display name: ${user.globalName ?? user.username} (server nick: ${member.nickname ?? 'None'})\n` +
+    `ID: \`${user.id}\` • <@${user.id}>\n` +
+    `Account created: ${when(user.createdTimestamp)}\n` +
+    `Joined server: ${member.joinedTimestamp ? when(member.joinedTimestamp) : 'Unknown'}\n\n` +
+    '### Roblox\n' +
+    `Username: ${rbx.name}\n` +
+    `Display name: ${rbx.displayName}\n` +
+    `ID: \`${rbx.id}\` • [Profile](https://www.roblox.com/users/${rbx.id}/profile)\n` +
+    `Account created: ${when(Date.parse(rbx.created))}`;
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`verify_kick:${user.id}`)
+      .setLabel('Kick')
+      .setStyle(ButtonStyle.Danger),
+    new ButtonBuilder()
+      .setLabel('Check Discord Profile')
+      .setStyle(ButtonStyle.Link)
+      .setURL(`https://discord.com/users/${user.id}`),
+    new ButtonBuilder()
+      .setLabel('Check Roblox Profile')
+      .setStyle(ButtonStyle.Link)
+      .setURL(`https://www.roblox.com/users/${rbx.id}/profile`)
+  );
+
+  return build([text, SEP, row]);
+}
+
+async function sendLog(client, member, rbx) {
+  try {
+    const channel = await client.channels.fetch(config.verify.logChannelId);
+
+    await channel.send({
+      components: [buildLog(member, rbx)],
+      flags: V2,
+      allowedMentions: { parse: [] },
+    });
+  } catch (error) {
+    console.error('[verify] Could not send verification log:', error);
+  }
+}
+
+// ==========================================
+// BUTTON HANDLERS
 // ==========================================
 
 async function onVerifyClick(interaction) {
-  const {
-    DOCK_API_KEY,
-    DOCK_PID,
-    VERIFIED_ROLE_ID,
-  } = process.env;
+  await interaction.reply(
+    payload(notice('Checking your linked account...'), { ephemeral: true })
+  );
 
-  if (!DOCK_API_KEY || !DOCK_PID || !VERIFIED_ROLE_ID) {
-    console.error(
-      'Missing DOCK_API_KEY, DOCK_PID or VERIFIED_ROLE_ID.'
+  const view = await resolveView(interaction);
+
+  return interaction.editReply(editPayload(view));
+}
+
+async function onChangeYes(interaction) {
+  await interaction.deferUpdate();
+
+  const view = await resolveView(interaction, { skipVerified: true });
+
+  return interaction.editReply(editPayload(view));
+}
+
+async function onChangeCancel(interaction) {
+  return interaction.update(editPayload(notice('Cancelled.')));
+}
+
+async function onContinue(interaction) {
+  await interaction.deferUpdate();
+
+  const { user, guild, client } = interaction;
+
+  const member = await guild.members.fetch(user.id);
+  const link = await lookupLink(user, guild.id);
+
+  if (link.status === 'error') {
+    return interaction.editReply(
+      editPayload(errorView('Something went wrong checking your account. Please try again in a moment.'))
     );
-
-    return interaction.reply({
-      content: 'Verification is not set up yet. Please tell a staff member.',
-      flags: MessageFlags.Ephemeral,
-    });
   }
 
-  if (tracking.has(interaction.user.id)) {
-    return interaction.reply({
-      content: 'Your verification is already being tracked. Please wait.',
-      flags: MessageFlags.Ephemeral,
-    });
+  if (link.status === 'none') {
+    return interaction.editReply(
+      editPayload(notFoundView(await avatarEmoji(client, user), user))
+    );
   }
 
-  await interaction.deferReply({
-    flags: MessageFlags.Ephemeral,
-  });
+  const rbx = await getRobloxUser(link.robloxId);
 
-  tracking.add(interaction.user.id);
+  if (!rbx) {
+    return interaction.editReply(
+      editPayload(errorView('Could not load your Roblox account. Please try again in a moment.'))
+    );
+  }
 
   try {
-    const member = await interaction.guild.members.fetch(
-      interaction.user.id
+    await member.roles.add(config.verify.roleIds, 'Verified with Dock');
+  } catch (error) {
+    console.error('[verify] Could not give roles:', error);
+
+    return interaction.editReply(
+      editPayload(errorView('I could not give you your roles. Please tell a staff member.'))
     );
-
-    if (member.roles.cache.has(VERIFIED_ROLE_ID)) {
-      return interaction.editReply('You are already verified.');
-    }
-
-    // 1. Check whether the account is already linked.
-    const lookup = await dock(
-      'GET',
-      `/v2/discord?discordId=${interaction.user.id}&guildId=${interaction.guildId}`
-    );
-
-    if (lookup.ok) {
-      await giveVerifiedRole(interaction);
-      return interaction.editReply('You are verified. Welcome in!');
-    }
-
-    if (lookup.json?.error?.code !== 'LINK_NOT_FOUND') {
-      console.error(
-        'Dock lookup failed:',
-        lookup.status,
-        JSON.stringify(lookup.json)
-      );
-
-      return interaction.editReply(
-        'Something went wrong checking your account. Please try again in a moment.'
-      );
-    }
-
-    // 2. Create a hosted verification session.
-    const created = await dock('POST', '/v2/sessions', {
-      pid: DOCK_PID,
-      clientId: interaction.user.id,
-      guildId: interaction.guildId,
-    });
-
-    if (!created.ok) {
-      console.error(
-        'Dock session failed:',
-        created.status,
-        JSON.stringify(created.json)
-      );
-
-      return interaction.editReply(
-        'Could not start verification. Please tell a staff member.'
-      );
-    }
-
-    const session = created.json.data;
-
-    await interaction.editReply({
-      content: 'Click the button below to link your Roblox account. This message updates when you are done.',
-      components: [linkRow(session.verifyUrl)],
-    });
-
-    // 3. Wait for verification to finish.
-    const deadline = Math.min(
-      Date.parse(session.expiresAt) || Infinity,
-      Date.now() + MAX_WAIT_MS
-    );
-
-    let errors = 0;
-
-    while (Date.now() < deadline && errors < 5) {
-      const poll = await dock(
-        'GET',
-        `/v2/sessions/${session.id}?wait=25`
-      );
-
-      if (!poll.ok) {
-        errors++;
-        await sleep(3000);
-        continue;
-      }
-
-      const s = poll.json.data;
-
-      if (s.status === 'completed') {
-        const linkedId = s.result?.discordId;
-
-        if (linkedId && linkedId !== interaction.user.id) {
-          return interaction.editReply({
-            content: 'That verification did not match your Discord account.',
-            components: [],
-          });
-        }
-
-        await giveVerifiedRole(interaction);
-
-        return interaction.editReply({
-          content: 'You are verified. Welcome in!',
-          components: [],
-        });
-      }
-
-      if (
-        s.status === 'expired' ||
-        s.status === 'cancelled'
-      ) {
-        return interaction.editReply({
-          content: 'Your verification expired or was cancelled. Press Verify to try again.',
-          components: [],
-        });
-      }
-    }
-
-    await interaction.editReply({
-      content: 'Still waiting? Press Verify again after you finish linking your account.',
-      components: [],
-    });
-  } catch (err) {
-    console.error('Verification error:', err);
-
-    await interaction.editReply({
-      content: 'Something went wrong. Please tell a staff member.',
-      components: [],
-    }).catch(() => {});
-  } finally {
-    tracking.delete(interaction.user.id);
   }
+
+  await interaction.editReply(
+    editPayload(
+      notice(
+        `You've verified with ${rbx.name}!\n\n` +
+        `**Roles Given:**\n${config.verify.roleIds.map((id) => `<@&${id}>`).join('\n')}`
+      )
+    )
+  );
+
+  await sendLog(client, member, rbx);
+}
+
+async function onKick(interaction) {
+  if (!interaction.member.permissions.has(PermissionFlagsBits.KickMembers)) {
+    return reply(interaction, 'You need the **Kick Members** permission to do that.');
+  }
+
+  const userId = interaction.customId.split(':')[1];
+  const target = await interaction.guild.members.fetch(userId).catch(() => null);
+
+  if (!target) {
+    return reply(interaction, 'That member is no longer in the server.');
+  }
+
+  const executor = interaction.member;
+
+  if (
+    executor.id !== interaction.guild.ownerId &&
+    target.roles.highest.position >= executor.roles.highest.position
+  ) {
+    return reply(interaction, 'You cannot kick someone with a role equal to or higher than yours.');
+  }
+
+  if (!target.kickable) {
+    return reply(interaction, 'I cannot kick that member. Check my permissions and role order.');
+  }
+
+  await target.kick(`Kicked from the verification log by ${interaction.user.tag}`);
+
+  return reply(interaction, `Kicked <@${userId}>.`);
 }
 
 // ==========================================
 // VERIFICATION PANEL
 // ==========================================
 
+// Banner, separator, text, separator, grey Verify button, separator, footer
 function createVerificationPanel() {
-  return new ContainerBuilder()
-    .addMediaGalleryComponents(
-      new MediaGalleryBuilder().addItems(
-        new MediaGalleryItemBuilder().setURL(TOP_IMAGE)
-      )
-    )
-    .addSeparatorComponents(
-      new SeparatorBuilder().setSpacing(
-        SeparatorSpacingSize.Small
-      )
-    )
-    .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(
-        '# Verification\n> Verify to talk in the server, and play within sessions.'
-      )
-    )
-    .addActionRowComponents(
-      new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setCustomId('verify_start')
-          .setLabel('Verify')
-          .setStyle(ButtonStyle.Success)
-      )
-    )
-    .addSeparatorComponents(
-      new SeparatorBuilder().setSpacing(
-        SeparatorSpacingSize.Small
-      )
-    )
-    .addMediaGalleryComponents(
-      new MediaGalleryBuilder().addItems(
-        new MediaGalleryItemBuilder().setURL(BOTTOM_IMAGE)
-      )
-    );
-}
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('verify_start')
+      .setLabel('Verify')
+      .setStyle(ButtonStyle.Secondary)
+  );
 
-async function sendVerificationPanel(channel) {
-  const container = createVerificationPanel();
-
-  return channel.send({
-    components: [container],
-    flags: MessageFlags.IsComponentsV2,
+  return card({
+    top: config.banners.verify,
+    text: '# Verification\nVerify to talk in the server, and play within sessions.',
+    rows: [row],
   });
 }
 
 // ==========================================
-// COMMAND
+// EXPORTS
 // ==========================================
 
 module.exports = {
-  data: new SlashCommandBuilder()
-    .setName('verifypanel')
-    .setDescription('Send the verification panel in this channel')
-    .setDefaultMemberPermissions(
-      PermissionFlagsBits.Administrator
-    ),
+  // Prefix: >verifypanel
+  prefixCommands: {
+    async verifypanel(message) {
+      if (!isAdmin(message.member)) {
+        return msgReply(message, 'You need Administrator permission to use this command.');
+      }
 
-  // SLASH COMMAND
-  async execute(interaction) {
-    await sendVerificationPanel(interaction.channel);
+      await message.channel.send({
+        components: [createVerificationPanel()],
+        flags: V2,
+      });
 
-    return interaction.reply({
-      content: 'Verification panel sent.',
-      flags: MessageFlags.Ephemeral,
-    });
+      return msgReply(message, 'Verification panel sent.');
+    },
   },
 
-  // PREFIX COMMAND
-  async prefix(message) {
-    if (
-      !message.member.permissions.has(
-        PermissionFlagsBits.Administrator
-      )
-    ) {
-      return message.reply(
-        'You need Administrator permission to use this command.'
-      );
-    }
-
-    await sendVerificationPanel(message.channel);
-
-    return message.reply(
-      'Verification panel sent.'
-    );
-  },
-
-  // BUTTON HANDLER
   buttons: {
     verify_start: onVerifyClick,
+    verify_continue: onContinue,
+    verify_change_yes: onChangeYes,
+    verify_change_cancel: onChangeCancel,
+    verify_kick: onKick,
   },
 };

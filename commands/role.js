@@ -1,63 +1,49 @@
-
 const {
-    SlashCommandBuilder,
-    PermissionFlagsBits,
-    MessageFlags,
+  SlashCommandBuilder,
+  PermissionFlagsBits,
 } = require('discord.js');
 
+const { reply, msgReply } = require('../lib/helpers');
+
 // ==========================================
-// FIND MEMBER
+// FIND MEMBER (prefix command)
 // ==========================================
 
-async function findMember(guild, input) {
-    const value = String(input || '').trim();
+// Accepts a mention or a user ID.
+async function findMember(message, input) {
+  const mentioned = message.mentions.members?.first();
 
-    if (!value) return null;
+  if (mentioned) return mentioned;
 
-    // Mention or user ID
-    const mention = value.match(/^<@!?(\d+)>$/);
-    const id = mention ? mention[1] : value;
+  const id = String(input || '').replace(/[<@!>]/g, '');
 
-    if (/^\d{17,20}$/.test(id)) {
-        return guild.members.fetch(id).catch(() => null);
-    }
+  if (!/^\d{17,20}$/.test(id)) return null;
 
-    // Search by username or display name
-    const members = await guild.members.fetch({
-        query: value,
-        limit: 10,
-    }).catch(() => null);
-
-    if (!members) return null;
-
-    return members.find(member =>
-        member.user.username.toLowerCase() === value.toLowerCase() ||
-        member.displayName.toLowerCase() === value.toLowerCase() ||
-        member.user.tag.toLowerCase() === value.toLowerCase()
-    ) || null;
+  return message.guild.members.fetch(id).catch(() => null);
 }
 
 // ==========================================
-// FIND ROLE
+// FIND ROLE (prefix command)
 // ==========================================
 
 function findRole(guild, input) {
-    const value = String(input || '').trim();
+  const value = String(input || '').trim();
 
-    if (!value) return null;
+  if (!value) return null;
 
-    // Role mention
-    const mention = value.match(/^<@&(\d+)>$/);
-    const id = mention ? mention[1] : value;
+  // Role mention
+  const mention = value.match(/^<@&(\d+)>$/);
+  const id = mention ? mention[1] : value;
 
-    if (/^\d{17,20}$/.test(id)) {
-        return guild.roles.cache.get(id) || null;
-    }
+  if (/^\d{17,20}$/.test(id)) {
+    return guild.roles.cache.get(id) || null;
+  }
 
-    // Exact role name
-    return guild.roles.cache.find(
-        role => role.name.toLowerCase() === value.toLowerCase()
-    ) || null;
+  // Exact role name
+  return (
+    guild.roles.cache.find((role) => role.name.toLowerCase() === value.toLowerCase()) ||
+    null
+  );
 }
 
 // ==========================================
@@ -65,49 +51,37 @@ function findRole(guild, input) {
 // ==========================================
 
 function canAssignRole(guild, executor, role) {
-    const botMember = guild.members.me;
+  const botMember = guild.members.me;
 
-    if (!executor.permissions.has(PermissionFlagsBits.ManageRoles)) {
-        return {
-            allowed: false,
-            reason: 'You need the **Manage Roles** permission.',
-        };
-    }
+  if (!executor.permissions.has(PermissionFlagsBits.ManageRoles)) {
+    return { allowed: false, reason: 'You need the **Manage Roles** permission.' };
+  }
 
-    if (!botMember.permissions.has(PermissionFlagsBits.ManageRoles)) {
-        return {
-            allowed: false,
-            reason: 'I need the **Manage Roles** permission.',
-        };
-    }
+  if (!botMember.permissions.has(PermissionFlagsBits.ManageRoles)) {
+    return { allowed: false, reason: 'I need the **Manage Roles** permission.' };
+  }
 
-    if (role.id === guild.id || role.managed) {
-        return {
-            allowed: false,
-            reason: 'That role cannot be assigned.',
-        };
-    }
+  if (role.id === guild.id || role.managed) {
+    return { allowed: false, reason: 'That role cannot be assigned.' };
+  }
 
-    // Bot role hierarchy
-    if (role.position >= botMember.roles.highest.position) {
-        return {
-            allowed: false,
-            reason: 'That role is above or equal to my highest role.',
-        };
-    }
+  // Bot role hierarchy
+  if (role.position >= botMember.roles.highest.position) {
+    return { allowed: false, reason: 'That role is above or equal to my highest role.' };
+  }
 
-    // Executor role hierarchy (server owner is exempt)
-    if (
-        executor.id !== guild.ownerId &&
-        role.position >= executor.roles.highest.position
-    ) {
-        return {
-            allowed: false,
-            reason: 'You cannot assign a role equal to or higher than your highest role.',
-        };
-    }
+  // Executor role hierarchy (server owner is exempt)
+  if (
+    executor.id !== guild.ownerId &&
+    role.position >= executor.roles.highest.position
+  ) {
+    return {
+      allowed: false,
+      reason: 'You cannot assign a role equal to or higher than your highest role.',
+    };
+  }
 
-    return { allowed: true };
+  return { allowed: true };
 }
 
 // ==========================================
@@ -115,37 +89,28 @@ function canAssignRole(guild, executor, role) {
 // ==========================================
 
 async function assignRole(guild, executor, target, role) {
-    const permission = canAssignRole(guild, executor, role);
+  const permission = canAssignRole(guild, executor, role);
 
-    if (!permission.allowed) {
-        return {
-            success: false,
-            message: permission.reason,
-        };
-    }
+  if (!permission.allowed) {
+    return { success: false, message: permission.reason };
+  }
 
-    if (target.roles.cache.has(role.id)) {
-        return {
-            success: false,
-            message: `${target} already has the **${role.name}** role.`,
-        };
-    }
+  if (target.roles.cache.has(role.id)) {
+    return { success: false, message: `${target} already has the **${role.name}** role.` };
+  }
 
-    try {
-        await target.roles.add(role);
+  try {
+    await target.roles.add(role);
 
-        return {
-            success: true,
-            message: `Successfully assigned **${role.name}** to ${target}.`,
-        };
-    } catch (error) {
-        console.error('[ROLE COMMAND ERROR]', error);
+    return { success: true, message: `Successfully assigned **${role.name}** to ${target}.` };
+  } catch (error) {
+    console.error('[ROLE COMMAND ERROR]', error);
 
-        return {
-            success: false,
-            message: 'I could not assign that role. Check my permissions and role hierarchy.',
-        };
-    }
+    return {
+      success: false,
+      message: 'I could not assign that role. Check my permissions and role hierarchy.',
+    };
+  }
 }
 
 // ==========================================
@@ -153,100 +118,62 @@ async function assignRole(guild, executor, target, role) {
 // ==========================================
 
 module.exports = {
-    data: new SlashCommandBuilder()
+  data: new SlashCommandBuilder()
+    .setName('role')
+    .setDescription('Assign a role to a member')
+    .addUserOption((option) =>
+      option
+        .setName('user')
+        .setDescription('The member receiving the role')
+        .setRequired(true)
+    )
+    .addRoleOption((option) =>
+      option
         .setName('role')
-        .setDescription('Assign a role to a member')
-        .addUserOption(option =>
-            option
-                .setName('user')
-                .setDescription('The member receiving the role')
-                .setRequired(true)
-        )
-        .addRoleOption(option =>
-            option
-                .setName('role')
-                .setDescription('The role to assign')
-                .setRequired(true)
-        ),
+        .setDescription('The role to assign')
+        .setRequired(true)
+    ),
 
-    // ======================================
-    // SLASH COMMAND
-    // ======================================
+  // Slash: /role
+  async execute(interaction) {
+    const target = interaction.options.getMember('user');
+    const role = interaction.options.getRole('role');
 
-    async execute(interaction) {
-        const target = interaction.options.getMember('user');
-        const role = interaction.options.getRole('role');
+    if (!target) {
+      return reply(interaction, 'Could not find that server member.');
+    }
 
-        if (!target) {
-            return interaction.reply({
-                content: 'Could not find that server member.',
-                flags: MessageFlags.Ephemeral,
-            });
-        }
+    const result = await assignRole(interaction.guild, interaction.member, target, role);
 
-        const result = await assignRole(
-            interaction.guild,
-            interaction.member,
-            target,
-            role
+    return reply(interaction, result.message);
+  },
+
+  // Prefix: >role @user Role Name
+  prefixCommands: {
+    async role(message, args) {
+      if (args.length < 2) {
+        return msgReply(
+          message,
+          'Usage: `>role @user Role Name`\nExample: `>role @Alex Moderator`'
         );
+      }
 
-        return interaction.reply({
-            content: result.message,
-            flags: MessageFlags.Ephemeral,
-            allowedMentions: { parse: [] },
-        });
+      const target = await findMember(message, args[0]);
+
+      if (!target) {
+        return msgReply(message, `Could not find member **${args[0]}**. Mention them or use their ID.`);
+      }
+
+      const roleInput = args.slice(1).join(' ');
+      const role = findRole(message.guild, roleInput);
+
+      if (!role) {
+        return msgReply(message, `Could not find role **${roleInput}**.`);
+      }
+
+      const result = await assignRole(message.guild, message.member, target, role);
+
+      return msgReply(message, result.message);
     },
-
-    // ======================================
-    // PREFIX COMMAND
-    // ======================================
-
-    async prefix(message, args) {
-        if (!message.guild) return;
-
-        if (args.length < 2) {
-            return message.reply(
-                'Usage: `^role username @Role`\n' +
-                'Example: `^role Alex Moderator`'
-            );
-        }
-
-        const targetInput = args[0];
-        const roleInput = args.slice(1).join(' ');
-
-        const target = await findMember(
-            message.guild,
-            targetInput
-        );
-
-        if (!target) {
-            return message.reply(
-                `Could not find member **${targetInput}**.`
-            );
-        }
-
-        const role = findRole(
-            message.guild,
-            roleInput
-        );
-
-        if (!role) {
-            return message.reply(
-                `Could not find role **${roleInput}**.`
-            );
-        }
-
-        const result = await assignRole(
-            message.guild,
-            message.member,
-            target,
-            role
-        );
-
-        return message.reply({
-            content: result.message,
-            allowedMentions: { parse: [] },
-        });
-    },
+  },
 };
