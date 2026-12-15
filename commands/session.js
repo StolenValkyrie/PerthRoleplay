@@ -5,7 +5,7 @@ const {
   SlashCommandBuilder,
 } = require('discord.js');
 
-const config = require('../lib/config');
+const config = require('../config');
 
 const {
   V2,

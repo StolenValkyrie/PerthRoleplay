@@ -13,7 +13,7 @@ const {
   ActivityType,
 } = require('discord.js');
 
-const config = require('./lib/config');
+const config = require('./config');
 const { notice, payload } = require('./lib/helpers');
 const logging = require('./lib/logging');
 const security = require('./lib/security');

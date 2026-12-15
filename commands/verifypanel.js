@@ -5,7 +5,7 @@ const {
   PermissionFlagsBits,
 } = require('discord.js');
 
-const config = require('../lib/config');
+const config = require('../config');
 
 const {
   SEP,
