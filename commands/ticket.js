@@ -13,6 +13,9 @@ const {
   ctxFromMessage,
 } = require('../lib/tickets');
 
+// >ticket reply uses the same code as >ticketreply
+const supportPanel = require('./supportpanel');
+
 const MEMBER_PERMS = {
   ViewChannel: true,
   SendMessages: true,
@@ -143,10 +146,24 @@ module.exports = {
 
   prefixCommands: {
     async ticket(message, args, rest) {
+      // >ticket reply <ticket channel id or name> <text> <yes|no> works from any channel
+      if (args[0]?.toLowerCase() === 'reply') {
+        const replyRest = rest.slice('reply'.length).trim();
+
+        return supportPanel.prefixCommands.ticketreply(
+          message,
+          replyRest ? replyRest.split(/\s+/) : [],
+          replyRest
+        );
+      }
+
       const ticket = findByChannel(loadTickets(), message.channel.id);
 
       if (!ticket) {
-        return msgReply(message, 'Use this command inside an open ticket.');
+        return msgReply(
+          message,
+          'Use this command inside an open ticket. (`>ticket reply` works from any channel.)'
+        );
       }
 
       const sub = args[0]?.toLowerCase();
@@ -157,7 +174,8 @@ module.exports = {
           'Ticket commands:\n' +
             '`>ticket add @user`\n' +
             '`>ticket remove @user`\n' +
-            '`>ticket close [reason]`'
+            '`>ticket close [reason]`\n' +
+            '`>ticket reply <ticket channel id or name> <text> <yes|no>`'
         );
       }
 
