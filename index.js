@@ -7,6 +7,7 @@ const {
   Collection,
   Events,
   GatewayIntentBits,
+  Partials,
   REST,
   Routes,
   ActivityType,
@@ -14,6 +15,8 @@ const {
 
 const config = require('./config');
 const { notice, payload } = require('./lib/helpers');
+const logging = require('./lib/logging');
+const security = require('./lib/security');
 
 const { BOT_TOKEN, CLIENT_ID, GUILD_ID } = process.env;
 
@@ -26,14 +29,23 @@ if (!BOT_TOKEN || !CLIENT_ID || !GUILD_ID) {
 // INTENTS
 // ==========================================
 
-// MessageContent is a privileged intent. Turn it on in the Discord Developer Portal
-// (Bot > Privileged Gateway Intents > Message Content Intent) or prefix commands will not work.
+// Privileged intents: turn on BOTH of these in the Discord Developer Portal
+// (Bot > Privileged Gateway Intents) or the bot will not log in or read prefix commands:
+//   - Server Members Intent  (member logs, role changes)
+//   - Message Content Intent (prefix commands, message logs)
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildModeration,
+    GatewayIntentBits.GuildExpressions,
+    GatewayIntentBits.GuildInvites,
+    GatewayIntentBits.GuildVoiceStates,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
   ],
+  // Lets the bot log edits and deletes of messages it has not cached
+  partials: [Partials.Message, Partials.Channel, Partials.GuildMember, Partials.User],
 });
 
 // ==========================================
@@ -206,6 +218,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
   if (interaction.isChatInputCommand()) {
     handler = client.commands.get(interaction.commandName)?.execute;
+    logging.logSlashCommand(interaction);
   } else if (interaction.isButton()) {
     handler = findHandler(client.buttons, interaction.customId);
   } else if (interaction.isStringSelectMenu()) {
@@ -235,6 +248,8 @@ client.on(Events.MessageCreate, async (message) => {
 
   if (!handler) return;
 
+  logging.logPrefixCommand(message, name, raw.slice(name.length).trim());
+
   // rest keeps the original spacing and line breaks, args is rest split on spaces
   const rest = raw.slice(name.length).trim();
   const args = rest ? rest.split(/\s+/) : [];
@@ -251,15 +266,11 @@ client.on(Events.MessageCreate, async (message) => {
 });
 
 // ==========================================
-// WEBSITE STATS INTEGRATION
+// LOGGING AND SECURITY CHANNEL
 // ==========================================
 
-require('./stats-push')(client, {
-  url: 'https://perthwebsite.stolenvalkyrie.workers.dev/api/bot/stats',
-  secret: process.env.BOT_PUSH_SECRET,
-  guildId: GUILD_ID,
-  staffRoleIds: [],
-});
+logging.register(client);
+security.register(client);
 
 // ==========================================
 // LOGIN

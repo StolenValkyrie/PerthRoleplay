@@ -11,6 +11,7 @@ module.exports = {
 
   // ==========================================
   // BANNERS
+  // Leave a banner as '' to show no banner at all.
   // ==========================================
   banners: {
     verify: 'https://cdn.phototourl.com/member/2026-12-15-e733235c-c7ac-4c43-b6c5-30b5fe72104e.png',
@@ -20,6 +21,8 @@ module.exports = {
     session: 'https://cdn.phototourl.com/member/2026-12-15-34581943-0442-48f1-b4a5-a16f5654b8be.png',
     promotion: 'https://cdn.phototourl.com/member/2026-12-15-82f197dd-f84a-4f37-addf-c538bdacd036.png',
     infraction: 'https://cdn.phototourl.com/member/2026-12-15-7cb5a9a1-14cd-4b48-afbd-c354812ead1c.png',
+    // Paste your security channel banner link here
+    security: '',
   },
 
   // Roles that count as staff for /promote, /infract, /session and partnership decisions. Administrators always count.
@@ -50,6 +53,68 @@ module.exports = {
     submissionChannelId: '1582261911628550144',
     // Where accepted partnerships are posted
     postChannelId: '1566066037269602457',
+    // Role pinged on every new submission (High Rankings). Members with this role can also accept or deny.
+    approvalPingRoleId: '1566066035218448454',
+  },
+
+  // ==========================================
+  // SECURITY CHANNEL
+  // Anyone who talks in this channel (except administrators and exempt roles) is softbanned:
+  // they get a new invite by DM, are banned so their messages are deleted, then unbanned.
+  // Set the channel so @everyone can view and send messages, then run >securitypanel.
+  // ==========================================
+  security: {
+    channelId: 'SECURITY_CHANNEL_ID',
+
+    // Channel that new invites point to (e.g. your rules or welcome channel)
+    inviteChannelId: 'INVITE_CHANNEL_ID',
+
+    // Members with these roles are never softbanned (administrators never are either)
+    exemptRoleIds: [],
+
+    // How far back to delete the softbanned person's messages, in seconds (0 to 604800 = 7 days)
+    deleteMessageSeconds: 86400,
+
+    // Text on the panel in the security channel (supports markdown)
+    text:
+      '# Security\n' +
+      'Do **not** send any messages in this channel.\n' +
+      'Anyone who talks here is automatically softbanned, because this channel is used to catch hacked accounts and bots.\n\n' +
+      'If you made a mistake, you will be sent a new invite to the server.',
+
+    // DM sent to the softbanned person. {{server}} = server name, {{invite}} = their new invite link
+    dmText:
+      '# You were softbanned\n' +
+      'You sent a message in the security channel of **{{server}}**, so your account was softbanned. ' +
+      'If this was a mistake, you can rejoin with the invite below.\n\n' +
+      '{{invite}}\n\n' +
+      'If your account was hacked, please secure it and change your password before rejoining.',
+  },
+
+  // ==========================================
+  // LOGGING
+  // Replace each placeholder with the ID of that log channel. A log type whose value is
+  // still a placeholder (not a real channel ID) is simply skipped.
+  // Ticket logs use tickets.logChannelId and verification logs use verify.logChannelId.
+  // ==========================================
+  logs: {
+    // true puts the footer image on every log message
+    showFooter: false,
+
+    // Messages in these channels are never logged (edits and deletes)
+    ignoredChannelIds: [],
+
+    message: 'MESSAGE_LOGS_CHANNEL_ID',          // message edits, deletes, bulk deletes
+    command: 'COMMAND_LOGS_CHANNEL_ID',          // every slash and prefix command used
+    moderation: 'MODERATION_LOGS_CHANNEL_ID',    // bans, unbans, kicks, timeouts
+    role: 'ROLE_LOGS_CHANNEL_ID',                // role created/deleted/edited, roles added/removed from members
+    voice: 'VOICE_LOGS_CHANNEL_ID',              // joins, leaves, moves, mutes, streams
+    channel: 'CHANNEL_LOGS_CHANNEL_ID',          // channels and threads created/deleted/edited, permissions
+    memberJoin: 'MEMBER_JOIN_LOGS_CHANNEL_ID',
+    memberLeave: 'MEMBER_LEAVE_LOGS_CHANNEL_ID',
+    memberUpdate: 'MEMBER_UPDATE_LOGS_CHANNEL_ID', // nickname, avatar, username, boosts
+    server: 'SERVER_LOGS_CHANNEL_ID',            // server settings, emojis, stickers, invites (uses channel logs if not set)
+    security: 'SECURITY_LOGS_CHANNEL_ID',        // softbans from the security channel (uses moderation logs if not set)
   },
 
   // Dashboard button pages. One entry = one rule/line. 5 entries are shown per page.

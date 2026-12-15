@@ -1,25 +1,60 @@
 const {
-  SlashCommandBuilder,
+  ActionRowBuilder,
+  ComponentType,
+  MessageFlags,
   PermissionFlagsBits,
+  SlashCommandBuilder,
+  StringSelectMenuBuilder,
 } = require('discord.js');
 
 const { reply, msgReply } = require('../lib/helpers');
 
+const MAX_OPTIONS = 25; // Discord's limit for a dropdown
+
 // ==========================================
-// FIND MEMBER (prefix command)
+// FIND MEMBERS (prefix command)
 // ==========================================
 
-// Accepts a mention or a user ID.
-async function findMember(message, input) {
-  const mentioned = message.mentions.members?.first();
+// Accepts a mention, a user ID, or the start of a username / nickname.
+// Always returns an array: empty = no match, one = found, several = needs choosing.
+async function findMembers(guild, input) {
+  const value = String(input || '').trim();
 
-  if (mentioned) return mentioned;
+  if (!value) return [];
 
-  const id = String(input || '').replace(/[<@!>]/g, '');
+  // Mention or ID
+  const id = value.replace(/[<@!>]/g, '');
 
-  if (!/^\d{17,20}$/.test(id)) return null;
+  if (/^\d{17,20}$/.test(id)) {
+    const member = await guild.members.fetch(id).catch(() => null);
+    return member ? [member] : [];
+  }
 
-  return message.guild.members.fetch(id).catch(() => null);
+  // Name search: usernames and nicknames that start with what was typed
+  const query = value.replace(/^@/, '');
+
+  const results = await guild.members
+    .search({ query, limit: MAX_OPTIONS })
+    .catch((error) => {
+      console.error('[ROLE SEARCH ERROR]', error);
+      return null;
+    });
+
+  if (!results?.size) return [];
+
+  const members = [...results.values()];
+
+  // If exactly one member matches the typed name fully, use them
+  // even when other members start with the same text
+  const lower = query.toLowerCase();
+
+  const exact = members.filter(
+    (m) =>
+      m.user.username.toLowerCase() === lower ||
+      m.displayName.toLowerCase() === lower
+  );
+
+  return exact.length === 1 ? exact : members;
 }
 
 // ==========================================
@@ -142,6 +177,82 @@ async function unassignRole(guild, executor, target, role) {
   }
 }
 
+const applyRole = (sub, guild, executor, target, role) =>
+  sub === 'add'
+    ? assignRole(guild, executor, target, role)
+    : unassignRole(guild, executor, target, role);
+
+// ==========================================
+// DROPDOWN (when a name matches several members)
+// ==========================================
+
+async function chooseMember(message, members, sub, role) {
+  const select = new StringSelectMenuBuilder()
+    .setCustomId(`role_pick_${message.id}`)
+    .setPlaceholder('Select a member')
+    .addOptions(
+      members.map((m) => ({
+        label: m.displayName.slice(0, 100),
+        description: `@${m.user.username} (${m.id})`.slice(0, 100),
+        value: m.id,
+      }))
+    );
+
+  const action =
+    sub === 'add' ? `add **${role.name}** to` : `remove **${role.name}** from`;
+
+  const prompt = await message.reply({
+    content: `Multiple members match. Select who to ${action}:`,
+    components: [new ActionRowBuilder().addComponents(select)],
+    allowedMentions: { parse: [], repliedUser: false },
+  });
+
+  const collector = prompt.createMessageComponentCollector({
+    componentType: ComponentType.StringSelect,
+    time: 60_000,
+    max: 1,
+    // Only the person who ran the command can use the menu
+    filter: async (interaction) => {
+      if (interaction.user.id === message.author.id) return true;
+
+      await interaction
+        .reply({ content: 'This menu is not for you.', flags: MessageFlags.Ephemeral })
+        .catch(() => {});
+
+      return false;
+    },
+  });
+
+  collector.on('collect', async (interaction) => {
+    const target = await message.guild.members
+      .fetch(interaction.values[0])
+      .catch(() => null);
+
+    if (!target) {
+      return interaction.update({
+        content: 'That member is no longer in the server.',
+        components: [],
+      });
+    }
+
+    const result = await applyRole(sub, message.guild, message.member, target, role);
+
+    return interaction.update({
+      content: result.message,
+      components: [],
+      allowedMentions: { parse: [] },
+    });
+  });
+
+  collector.on('end', (collected, reason) => {
+    if (reason === 'time') {
+      prompt
+        .edit({ content: 'Selection timed out.', components: [] })
+        .catch(() => {});
+    }
+  });
+}
+
 // ==========================================
 // COMMAND
 // ==========================================
@@ -195,15 +306,12 @@ module.exports = {
       return reply(interaction, 'Could not find that server member.');
     }
 
-    const result =
-      sub === 'add'
-        ? await assignRole(interaction.guild, interaction.member, target, role)
-        : await unassignRole(interaction.guild, interaction.member, target, role);
+    const result = await applyRole(sub, interaction.guild, interaction.member, target, role);
 
     return reply(interaction, result.message);
   },
 
-  // Prefix: >role add @user Role Name / >role remove @user Role Name
+  // Prefix: >role add <member> Role Name / >role remove <member> Role Name
   prefixCommands: {
     async role(message, args) {
       const sub = String(args[0] || '').toLowerCase();
@@ -212,16 +320,11 @@ module.exports = {
         return msgReply(
           message,
           'Usage:\n' +
-            '`>role add @user Role Name`\n' +
-            '`>role remove @user Role Name`\n' +
-            'Example: `>role add @Alex Moderator`'
+            '`>role add <member> Role Name`\n' +
+            '`>role remove <member> Role Name`\n' +
+            'The member can be a mention, an ID, or the start of their username.\n' +
+            'Example: `>role add habib Moderator`'
         );
-      }
-
-      const target = await findMember(message, args[1]);
-
-      if (!target) {
-        return msgReply(message, `Could not find member **${args[1]}**. Mention them or use their ID.`);
       }
 
       const roleInput = args.slice(2).join(' ');
@@ -231,12 +334,29 @@ module.exports = {
         return msgReply(message, `Could not find role **${roleInput}**.`);
       }
 
-      const result =
-        sub === 'add'
-          ? await assignRole(message.guild, message.member, target, role)
-          : await unassignRole(message.guild, message.member, target, role);
+      // Check permissions first so nobody picks from a menu that would fail anyway
+      const permission = canManageRole(message.guild, message.member, role);
 
-      return msgReply(message, result.message);
+      if (!permission.allowed) {
+        return msgReply(message, permission.reason);
+      }
+
+      const matches = await findMembers(message.guild, args[1]);
+
+      if (!matches.length) {
+        return msgReply(
+          message,
+          `Could not find a member matching **${args[1]}**. Try a mention, an ID, or the start of their username.`
+        );
+      }
+
+      if (matches.length === 1) {
+        const result = await applyRole(sub, message.guild, message.member, matches[0], role);
+
+        return msgReply(message, result.message);
+      }
+
+      return chooseMember(message, matches, sub, role);
     },
   },
 };

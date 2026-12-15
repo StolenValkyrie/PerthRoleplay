@@ -21,6 +21,15 @@ const {
 // Partnership containers have no banner and no footer.
 const plain = (parts) => build(parts, { footer: false });
 
+// How the submitter wants the partnership pinged when it is posted
+const PING_LABELS = { none: 'No pings', here: '@here', everyone: '@everyone' };
+const PING_TEXT = { here: '@here', everyone: '@everyone' };
+
+const approvalRoleId = () => {
+  const id = config.partnership.approvalPingRoleId;
+  return /^\d{17,20}$/.test(String(id ?? '')) ? id : null;
+};
+
 // ==========================================
 // HELPERS
 // ==========================================
@@ -69,10 +78,16 @@ function submissionView(record, { disabled = false, status = null } = {}) {
     `**Server Link:** ${record.link}\n` +
       `**Reps:** ${record.reps}\n` +
       `**Notes:** ${record.notes || 'N/A'}\n` +
+      `**Pings:** ${PING_LABELS[record.pings] ?? PING_LABELS.none}\n` +
       `**Submitted by:** <@${record.submitterId}>`,
     SEP,
     row,
-    ...(status ? [SEP, status] : []),
+    // The High Rankings ping while waiting, replaced by the decision once one is made
+    ...(status
+      ? [SEP, status]
+      : approvalRoleId()
+        ? [SEP, `<@&${approvalRoleId()}> a new partnership is waiting for review.`]
+        : []),
   ]);
 }
 
@@ -99,6 +114,7 @@ function partnerPostView(record) {
     `**Reps:** ${record.reps}\n**Server Link:** ${record.link}`,
     SEP,
     new ActionRowBuilder().addComponents(button),
+    ...(PING_TEXT[record.pings] ? [SEP, PING_TEXT[record.pings]] : []),
   ]);
 }
 
@@ -107,7 +123,12 @@ function partnerPostView(record) {
 // ==========================================
 
 async function decide(interaction, accepted) {
-  if (!isStaff(interaction.member)) {
+  const roleId = approvalRoleId();
+  const allowed =
+    isStaff(interaction.member) ||
+    (roleId && interaction.member.roles.cache.has(roleId));
+
+  if (!allowed) {
     return reply(interaction, 'You do not have permission to do that.', { footer: false });
   }
 
@@ -135,10 +156,11 @@ async function decide(interaction, accepted) {
       );
     }
 
+    // Only ping when the submitter asked for it. Reps mentioned in the ad are never pinged.
     const posted = await channel.send({
       components: [partnerPostView(record)],
       flags: V2,
-      allowedMentions: { parse: [] },
+      allowedMentions: PING_TEXT[record.pings] ? { parse: ['everyone'] } : { parse: [] },
     });
 
     // Remember the link so the fallback button can reply with it
@@ -195,6 +217,16 @@ module.exports = {
         .setName('notes')
         .setDescription('Anything staff should know')
         .setMaxLength(1000)
+    )
+    .addStringOption((o) =>
+      o
+        .setName('pings')
+        .setDescription('Ping when your partnership is posted (default: no pings)')
+        .addChoices(
+          { name: 'No pings', value: 'none' },
+          { name: '@here', value: 'here' },
+          { name: '@everyone', value: 'everyone' }
+        )
     ),
 
   async execute(interaction) {
@@ -214,14 +246,16 @@ module.exports = {
       link: interaction.options.getString('server_link').trim(),
       reps: interaction.options.getString('reps'),
       notes: unescapeNewlines(interaction.options.getString('notes') ?? ''),
+      pings: interaction.options.getString('pings') ?? 'none',
       submitterId: interaction.user.id,
       status: 'pending',
     };
 
+    // Pings High Rankings so someone reviews it
     const msg = await channel.send({
       components: [submissionView(record)],
       flags: V2,
-      allowedMentions: { parse: [] },
+      allowedMentions: approvalRoleId() ? { roles: [approvalRoleId()] } : { parse: [] },
     });
 
     const submissions = loadStore('partnerships');

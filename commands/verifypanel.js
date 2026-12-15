@@ -282,17 +282,18 @@ async function resolveView(interaction, { skipVerified = false } = {}) {
 // VERIFICATION LOG
 // ==========================================
 
-function buildLog(member, rbx) {
+function buildLog(member, rbx, headshot) {
   const user = member.user;
 
-  const text =
-    '# Member Verified\n' +
+  const discordText =
     '### Discord\n' +
     `Username: ${user.username}\n` +
     `Display name: ${user.globalName ?? user.username} (server nick: ${member.nickname ?? 'None'})\n` +
     `ID: \`${user.id}\` • <@${user.id}>\n` +
     `Account created: ${when(user.createdTimestamp)}\n` +
-    `Joined server: ${member.joinedTimestamp ? when(member.joinedTimestamp) : 'Unknown'}\n\n` +
+    `Joined server: ${member.joinedTimestamp ? when(member.joinedTimestamp) : 'Unknown'}`;
+
+  const robloxText =
     '### Roblox\n' +
     `Username: ${rbx.name}\n` +
     `Display name: ${rbx.displayName}\n` +
@@ -314,15 +315,22 @@ function buildLog(member, rbx) {
       .setURL(`https://www.roblox.com/users/${rbx.id}/profile`)
   );
 
-  return build([text, SEP, row]);
+  // The Discord picture sits in the Discord section, the Roblox picture in the Roblox section
+  return build([
+    '# Member Verified',
+    { section: discordText, thumbnail: user.displayAvatarURL({ extension: 'png', size: 256 }) },
+    headshot ? { section: robloxText, thumbnail: headshot } : robloxText,
+    SEP,
+    row,
+  ]);
 }
 
-async function sendLog(client, member, rbx) {
+async function sendLog(client, member, rbx, headshot) {
   try {
     const channel = await client.channels.fetch(config.verify.logChannelId);
 
     await channel.send({
-      components: [buildLog(member, rbx)],
+      components: [buildLog(member, rbx, headshot)],
       flags: V2,
       allowedMentions: { parse: [] },
     });
@@ -411,7 +419,7 @@ async function onContinue(interaction) {
     )
   );
 
-  await sendLog(client, member, rbx);
+  await sendLog(client, member, rbx, await getRobloxHeadshot(rbx.id));
 }
 
 async function onKick(interaction) {
