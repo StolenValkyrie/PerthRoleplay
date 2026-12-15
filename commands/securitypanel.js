@@ -9,16 +9,21 @@ module.exports = {
         return msgReply(message, 'You need Administrator permission to use this command.');
       }
 
-      const channel = await security.panelChannel(message.client);
+      const { channel, problem } = await security.panelChannel(message.client);
 
-      if (!channel) {
+      if (!channel) return msgReply(message, problem);
+
+      try {
+        await security.postPanel(channel);
+      } catch (error) {
+        console.error('[security] Could not send the panel:', error);
+
         return msgReply(
           message,
-          'Set `security.channelId` in config.js to your security channel first, then run this again.'
+          `I could not send the panel in ${channel} (${error.message}). ` +
+            'Give my role **View Channel** and **Send Messages** in that channel.'
         );
       }
-
-      await security.postPanel(channel);
 
       return msgReply(message, `Security panel sent in ${channel}.`);
     },
