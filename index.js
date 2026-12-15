@@ -52,14 +52,6 @@ client.selects = new Collection();
 
 const STATUS_INTERVAL = 10 * 1000;
 
-const listeningStatuses = [
-  '📸・Mod Scene 1',
-  '📸・Mod Scene 2',
-  '📸・Mod Scene 3',
-  '📸・Mod Scene 4',
-  '💫・Booster Lounge',
-];
-
 let statusIndex = 0;
 
 function updateBotStatus() {
@@ -74,17 +66,9 @@ function updateBotStatus() {
         type: ActivityType.Watching,
       },
       {
-        name: '4 Staff',
+        name: 'Perth Roleplay',
         type: ActivityType.Watching,
       },
-      {
-        name: 'Perth Roleplay',
-        type: ActivityType.Playing,
-      },
-      ...listeningStatuses.map((name) => ({
-        name,
-        type: ActivityType.Listening,
-      })),
     ];
 
     const currentStatus = statuses[statusIndex];
