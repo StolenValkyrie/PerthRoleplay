@@ -64,10 +64,10 @@ module.exports = {
   // Set the channel so @everyone can view and send messages, then run >securitypanel.
   // ==========================================
   security: {
-    channelId: 'SECURITY_CHANNEL_ID',
+    channelId: '1582355729548050462',
 
     // Channel that new invites point to (e.g. your rules or welcome channel)
-    inviteChannelId: 'INVITE_CHANNEL_ID',
+    inviteChannelId: '1566066035839205443',
 
     // Members with these roles are never softbanned (administrators never are either)
     exemptRoleIds: [],
@@ -104,17 +104,17 @@ module.exports = {
     // Messages in these channels are never logged (edits and deletes)
     ignoredChannelIds: [],
 
-    message: 'MESSAGE_LOGS_CHANNEL_ID',          // message edits, deletes, bulk deletes
-    command: 'COMMAND_LOGS_CHANNEL_ID',          // every slash and prefix command used
-    moderation: 'MODERATION_LOGS_CHANNEL_ID',    // bans, unbans, kicks, timeouts
-    role: 'ROLE_LOGS_CHANNEL_ID',                // role created/deleted/edited, roles added/removed from members
-    voice: 'VOICE_LOGS_CHANNEL_ID',              // joins, leaves, moves, mutes, streams
-    channel: 'CHANNEL_LOGS_CHANNEL_ID',          // channels and threads created/deleted/edited, permissions
-    memberJoin: 'MEMBER_JOIN_LOGS_CHANNEL_ID',
-    memberLeave: 'MEMBER_LEAVE_LOGS_CHANNEL_ID',
-    memberUpdate: 'MEMBER_UPDATE_LOGS_CHANNEL_ID', // nickname, avatar, username, boosts
-    server: 'SERVER_LOGS_CHANNEL_ID',            // server settings, emojis, stickers, invites (uses channel logs if not set)
-    security: 'SECURITY_LOGS_CHANNEL_ID',        // softbans from the security channel (uses moderation logs if not set)
+    message: '1566066040419385368',          // message edits, deletes, bulk deletes
+    command: '1566066040419385369',          // every slash and prefix command used
+    moderation: 'MOD1566066040419385370ERATION_LOGS_CHANNEL_ID',    // bans, unbans, kicks, timeouts
+    role: '1566066040419385371',                // role created/deleted/edited, roles added/removed from members
+    voice: '1566066040419385372',              // joins, leaves, moves, mutes, streams
+    channel: '1566066040419385373',          // channels and threads created/deleted/edited, permissions
+    memberJoin: '1566066040755196016',
+    memberLeave: '1566066040755196017',
+    memberUpdate: '1566066040755196018', // nickname, avatar, username, boosts
+    server: '1566066040755196020',            // server settings, emojis, stickers, invites (uses channel logs if not set)
+    security: '1582355577403871313',        // softbans from the security channel (uses moderation logs if not set)
   },
 
   // Dashboard button pages. One entry = one rule/line. 5 entries are shown per page.
