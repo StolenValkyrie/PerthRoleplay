@@ -1,11 +1,14 @@
-const { SlashCommandBuilder } = require('discord.js');
+const { AttachmentBuilder, SlashCommandBuilder } = require('discord.js');
 
-const { reply, msgReply } = require('../lib/helpers');
+const { SEP, build, payload, reply, msgReply } = require('../lib/helpers');
 
 const {
   loadTickets,
   canLookup,
   typeLabel,
+  loadTranscript,
+  transcriptText,
+  transcriptHtml,
 } = require('../lib/tickets');
 
 // ==========================================
@@ -56,6 +59,33 @@ function formatTicket(ticket) {
 }
 
 // ==========================================
+// LOOKUP MESSAGE (details + transcript files)
+// ==========================================
+
+// The details container, with the transcript attached as a text file and an HTML file
+// when one was saved. Transcripts are saved when a ticket is closed.
+function buildLookup(ticket) {
+  const parts = [formatTicket(ticket)];
+  const files = [];
+
+  const data = ticket.transcriptSaved ? loadTranscript(ticket.id) : null;
+
+  if (data) {
+    const txt = `transcript-${ticket.id}.txt`;
+    const html = `transcript-${ticket.id}.html`;
+
+    files.push(
+      new AttachmentBuilder(Buffer.from(transcriptText(ticket, data), 'utf8'), { name: txt }),
+      new AttachmentBuilder(Buffer.from(transcriptHtml(ticket, data), 'utf8'), { name: html })
+    );
+
+    parts.push(SEP, { file: `attachment://${txt}` }, { file: `attachment://${html}` });
+  }
+
+  return { container: build(parts), files };
+}
+
+// ==========================================
 // COMMAND
 // ==========================================
 
@@ -76,7 +106,9 @@ async function lookupPrefix(message, args) {
     return msgReply(message, `No ticket was found with ID \`${id}\`.`);
   }
 
-  return msgReply(message, formatTicket(ticket));
+  const { container, files } = buildLookup(ticket);
+
+  return message.reply({ ...payload(container), files });
 }
 
 module.exports = {
@@ -103,7 +135,9 @@ module.exports = {
       return reply(interaction, `No ticket was found with ID \`${id}\`.`);
     }
 
-    return reply(interaction, formatTicket(ticket));
+    const { container, files } = buildLookup(ticket);
+
+    return interaction.reply({ ...payload(container, { ephemeral: true }), files });
   },
 
   // Prefix: >ticketlookup GEN-12345  (also >ticket-lookup)
