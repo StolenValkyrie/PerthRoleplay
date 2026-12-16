@@ -106,14 +106,14 @@ module.exports = {
 
     message: '1566066040419385368',          // message edits, deletes, bulk deletes
     command: '1566066040419385369',          // every slash and prefix command used
-    moderation: 'MOD1566066040419385370ERATION_LOGS_CHANNEL_ID',    // bans, unbans, kicks, timeouts
+    moderation: '1566066040419385370',    // bans, unbans, kicks, timeouts
     role: '1566066040419385371',                // role created/deleted/edited, roles added/removed from members
     voice: '1566066040419385372',              // joins, leaves, moves, mutes, streams
     channel: '1566066040419385373',          // channels and threads created/deleted/edited, permissions
     memberJoin: '1566066040755196016',
     memberLeave: '1566066040755196017',
     memberUpdate: '1566066040755196018', // nickname, avatar, username, boosts
-    server: '1566066040755196020',            // server settings, emojis, stickers, invites (uses channel logs if not set)
+    server: '1582355538639855667',            // server settings, emojis, stickers, invites (uses channel logs if not set)
     security: '1582355577403871313',        // softbans from the security channel (uses moderation logs if not set)
   },
 
