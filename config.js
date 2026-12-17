@@ -24,7 +24,9 @@ module.exports = {
     // Paste your security channel banner link here
     security: 'https://cdn.phototourl.com/member/2026-12-15-32d9ba38-db1a-4e10-87ba-6e3c5afae11a.png',
     // Paste your giveaway banner link here
-    giveaway: '',
+    giveaway: 'https://cdn.phototourl.com/member/2026-12-17-dd6abfa7-8f07-4cca-96ed-f51ec8763730.png',
+    // Paste your server updates banner link here
+    updates: 'https://cdn.phototourl.com/member/2026-12-17-86163303-71a6-4850-bf27-006df59f20fe.png',
   },
 
   // Roles that count as staff for /promote, /infract, /session and partnership decisions. Administrators always count.
@@ -78,13 +80,35 @@ module.exports = {
     buttonEmoji: '🎉',
 
     // Where giveaway starts, wins, rerolls, cancellations and claim tickets are logged
-    logChannelId: '',
+    logChannelId: '1583013202957049937',
 
     // Roles that can manage giveaways. Administrators and staffRoleIds always can.
-    managerRoleIds: [],
+    managerRoleIds: ['1583013054994583644'],
 
     // Roles that can see claim tickets. Leave [] to use the General ticket roles.
     claimRoleIds: [],
+  },
+
+  // ==========================================
+  // SERVER UPDATES
+  // Slash: /server-updates post | edit | delete | list
+  // ==========================================
+  serverUpdates: {
+    // Channel every update is posted in, no matter where the command is run.
+    // Leave '' to post in the channel the command was used in.
+    channelId: '',
+
+    // Role pinged (in its own container above the update) when staff set ping to true. Leave '' to disable pings.
+    pingRoleId: '',
+
+    // true colors the side bar of each update by its type (Server Update, Event, Maintenance ...)
+    accentColors: true,
+
+    // Where posted, edited and deleted updates are logged
+    logChannelId: '',
+
+    // Roles that can use /server-updates. Administrators and staffRoleIds always can.
+    managerRoleIds: [],
   },
 
   // ==========================================
@@ -129,7 +153,7 @@ module.exports = {
   // ==========================================
   logs: {
     // true puts the footer image on every log message
-    showFooter: false,
+    showFooter: true,
 
     // Messages in these channels are never logged (edits and deletes)
     ignoredChannelIds: [],
