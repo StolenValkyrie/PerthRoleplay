@@ -10,6 +10,7 @@ const {
   MediaGalleryItemBuilder,
   MessageFlags,
   PermissionFlagsBits,
+  SlashCommandBuilder,
   TextDisplayBuilder,
 } = require('discord.js');
 
@@ -18,6 +19,10 @@ const { isAdmin, reply, msgReply } = require('../lib/helpers');
 
 const V2 = MessageFlags.IsComponentsV2;
 const cfg = config.giveaway ?? {};
+
+const MAX_WINNERS = 25;
+const MAX_DURATION = 10 * 365 * 86_400_000; // 10 years
+const MAX_PRIZE_LENGTH = 200;
 
 // ==========================================
 // STORAGE (data/giveaways.json)
@@ -45,14 +50,56 @@ function save() {
 // HELPERS
 // ==========================================
 
+const UNITS = { s: 1e3, m: 6e4, h: 36e5, d: 864e5, w: 6048e5, mo: 2592e6, y: 31536e6 };
+
+// Accepts things like 5s, 90m, 2h, 1d12h, 2w, 3mo, 1y, 1h30m (1 second up to 10 years)
 function parseDuration(text) {
-  const m = /^(\d+)\s*([smhdw])$/i.exec(text ?? '');
-  if (!m) return null;
-  const mult = { s: 1e3, m: 6e4, h: 36e5, d: 864e5, w: 6048e5 }[m[2].toLowerCase()];
-  return Number(m[1]) * mult;
+  const clean = String(text ?? '').toLowerCase().replace(/\s+/g, '');
+  if (!clean) return null;
+
+  const re = /(\d+)(mo|y|w|d|h|m|s)/g;
+  let total = 0;
+  let matched = '';
+  let m;
+
+  while ((m = re.exec(clean))) {
+    total += Number(m[1]) * UNITS[m[2]];
+    matched += m[0];
+  }
+
+  if (!matched || matched !== clean) return null;
+  if (total < 1000 || total > MAX_DURATION) return null;
+  return total;
 }
 
+function fmtDuration(ms) {
+  const units = [
+    ['year', UNITS.y],
+    ['month', UNITS.mo],
+    ['week', UNITS.w],
+    ['day', UNITS.d],
+    ['hour', UNITS.h],
+    ['minute', UNITS.m],
+    ['second', UNITS.s],
+  ];
+
+  const parts = [];
+
+  for (const [name, size] of units) {
+    const q = Math.floor(ms / size);
+    if (q) {
+      parts.push(`${q} ${name}${q > 1 ? 's' : ''}`);
+      ms -= q * size;
+    }
+  }
+
+  return parts.join(' ') || '0 seconds';
+}
+
+const idsIn = (text) => [...String(text ?? '').matchAll(/\d{15,22}/g)].map((m) => m[0]);
+
 function isManager(member) {
+  if (!member) return false;
   if (isAdmin(member)) return true;
   const roles = [...(cfg.managerRoleIds ?? []), ...(config.staffRoleIds ?? [])];
   return roles.some((id) => member.roles.cache.has(id));
@@ -87,28 +134,106 @@ function box(text, row) {
 const link = (g) => `https://discord.com/channels/${g.guildId}/${g.channelId}/${g.id}`;
 
 // ==========================================
+// REQUIREMENTS
+// ==========================================
+
+function requirementLines(g) {
+  const r = g.requirements ?? {};
+  const lines = [];
+
+  for (const id of r.roleIds ?? []) lines.push(`Must have <@&${id}>`);
+  for (const id of r.blockedRoleIds ?? []) lines.push(`Must not have <@&${id}>`);
+  if (r.minAccountAge) lines.push(`Discord account at least ${fmtDuration(r.minAccountAge)} old`);
+  if (r.minServerAge) lines.push(`In the server for at least ${fmtDuration(r.minServerAge)}`);
+  if (r.note) lines.push(r.note);
+
+  return lines;
+}
+
+function bonusLines(g) {
+  return (g.requirements?.bonus ?? []).map((b) => `<@&${b.roleId}>: +${b.entries} extra ${b.entries === 1 ? 'entry' : 'entries'}`);
+}
+
+// Returns a list of reasons the member can't enter (empty = they can)
+function checkRequirements(member, g) {
+  const r = g.requirements ?? {};
+  const failed = [];
+
+  for (const id of r.roleIds ?? []) {
+    if (!member.roles.cache.has(id)) failed.push(`You need the <@&${id}> role.`);
+  }
+
+  for (const id of r.blockedRoleIds ?? []) {
+    if (member.roles.cache.has(id)) failed.push(`You cannot enter while you have the <@&${id}> role.`);
+  }
+
+  if (r.minAccountAge && Date.now() - member.user.createdTimestamp < r.minAccountAge) {
+    failed.push(`Your Discord account must be at least ${fmtDuration(r.minAccountAge)} old.`);
+  }
+
+  if (r.minServerAge && Date.now() - (member.joinedTimestamp ?? Date.now()) < r.minServerAge) {
+    failed.push(`You must be in the server for at least ${fmtDuration(r.minServerAge)}.`);
+  }
+
+  return failed;
+}
+
+function entryWeight(member, g) {
+  let weight = 1;
+
+  for (const b of g.requirements?.bonus ?? []) {
+    if (member.roles.cache.has(b.roleId)) weight += b.entries;
+  }
+
+  return weight;
+}
+
+// ==========================================
 // VIEWS
 // ==========================================
 
 function activeView(g) {
   const ts = Math.floor(g.endsAt / 1000);
 
-  const text =
-    `# 🎉 ${g.prize}\n` +
-    `Press the button below to enter!\n\n` +
-    `**Hosted by:** <@${g.hostId}>\n` +
-    `**Winners:** ${g.winners}\n` +
-    `**Ends:** <t:${ts}:R> (<t:${ts}:f>)`;
+  const lines = [
+    `# Giveaway: ${g.prize}`,
+    `-# Prize: ${g.prize}`,
+    `-# Hosted by: <@${g.hostId}>`,
+    '',
+    'Press the button below to enter!',
+    '',
+    `**Winners:** ${g.winners}`,
+    `**Ends:** <t:${ts}:R> (<t:${ts}:f>)`,
+  ];
 
-  const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`giveaway_enter:${g.id}`)
-      .setLabel(`Enter (${g.entries.length})`)
-      .setEmoji('🎉')
-      .setStyle(ButtonStyle.Primary)
+  const req = requirementLines(g);
+  if (req.length) lines.push('', '**Requirements**', ...req.map((l) => `- ${l}`));
+
+  const bonus = bonusLines(g);
+  if (bonus.length) lines.push('', '**Bonus Entries**', ...bonus.map((l) => `- ${l}`));
+
+  const button = new ButtonBuilder()
+    .setCustomId(`giveaway_enter:${g.id}`)
+    .setLabel(`Enter (${g.entries.length})`)
+    .setStyle(ButtonStyle.Primary);
+
+  if (cfg.buttonEmoji) button.setEmoji(cfg.buttonEmoji);
+
+  return box(lines.join('\n'), new ActionRowBuilder().addComponents(button));
+}
+
+// The extra container above the giveaway that pings the giveaway role
+function pingView() {
+  if (!cfg.pingRoleId) return null;
+
+  return new ContainerBuilder().addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(`<@&${cfg.pingRoleId}> A new giveaway has started!`)
   );
+}
 
-  return box(text, row);
+function activeComponents(g) {
+  const ping = pingView();
+  return ping ? [ping, activeView(g)] : [activeView(g)];
 }
 
 function endedView(g) {
@@ -118,9 +243,10 @@ function endedView(g) {
     : 'No valid entries';
 
   const text =
-    `# ${cancelled ? '🚫' : '🎉'} ${g.prize}\n` +
-    (cancelled ? 'This giveaway was cancelled.\n\n' : `**Winners:** ${winners}\n\n`) +
-    `**Hosted by:** <@${g.hostId}>\n` +
+    `# Giveaway ${cancelled ? 'Cancelled' : 'Ended'}: ${g.prize}\n` +
+    `-# Prize: ${g.prize}\n` +
+    `-# Hosted by: <@${g.hostId}>\n\n` +
+    (cancelled ? 'This giveaway was cancelled.\n\n' : `**Winners:** ${winners}\n`) +
     `**Entries:** ${g.entries.length}`;
 
   const row = new ActionRowBuilder().addComponents(
@@ -136,14 +262,13 @@ function endedView(g) {
 
 function claimView(g, guildName, claimedChannelId) {
   const text = claimedChannelId
-    ? `# 🎁 Claim Ticket Opened\nYour claim for **${g.prize}** is open in <#${claimedChannelId}>.`
-    : `# 🎉 You Won!\nYou won **${g.prize}** in **${guildName}**!\n\nPress **Claim Prize** below and a staff member will help you.`;
+    ? `# Claim Ticket Opened\n-# Prize: ${g.prize}\n\nYour claim for **${g.prize}** is open in <#${claimedChannelId}>.`
+    : `# You Won!\n-# Prize: ${g.prize}\n-# Hosted by: <@${g.hostId}>\n\nYou won **${g.prize}** in **${guildName}**!\n\nPress **Claim Prize** below and a staff member will help you.`;
 
   const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId(`giveaway_claim:${g.id}`)
       .setLabel(claimedChannelId ? 'Prize Claimed' : 'Claim Prize')
-      .setEmoji('🎁')
       .setStyle(ButtonStyle.Success)
       .setDisabled(Boolean(claimedChannelId))
   );
@@ -181,20 +306,27 @@ async function getMessage(client, g) {
   return { channel, message };
 }
 
+// Weighted random pick (bonus entries make someone more likely), skipping people who left the server
 async function pickWinners(guild, g, count, exclude = []) {
-  const pool = g.entries.filter((id) => !exclude.includes(id));
-
-  for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [pool[i], pool[j]] = [pool[j], pool[i]];
-  }
+  const pool = g.entries
+    .filter((id) => !exclude.includes(id))
+    .map((id) => ({ id, weight: g.weights?.[id] ?? 1 }));
 
   const winners = [];
 
-  for (const id of pool) {
-    if (winners.length >= count) break;
-    // Only pick people who are still in the server
-    if (await guild.members.fetch(id).catch(() => null)) winners.push(id);
+  while (winners.length < count && pool.length) {
+    const total = pool.reduce((sum, p) => sum + p.weight, 0);
+    let roll = Math.random() * total;
+    let i = 0;
+
+    for (; i < pool.length - 1; i++) {
+      roll -= pool[i].weight;
+      if (roll < 0) break;
+    }
+
+    const [pick] = pool.splice(i, 1);
+
+    if (await guild.members.fetch(pick.id).catch(() => null)) winners.push(pick.id);
   }
 
   return winners;
@@ -235,12 +367,13 @@ async function finish(client, id) {
 
   const { channel, message } = await getMessage(client, g);
 
-  await message?.edit({ components: [endedView(g)] }).catch(() => {});
+  // Replacing the components also removes the ping container
+  await message?.edit({ components: [endedView(g)], allowedMentions: { parse: [] } }).catch(() => {});
 
   if (g.winnerIds.length) {
     await channel
       ?.send({
-        content: `🎉 Congratulations ${g.winnerIds.map((w) => `<@${w}>`).join(', ')}! You won **${g.prize}**! Check your DMs to claim it.`,
+        content: `Congratulations ${g.winnerIds.map((w) => `<@${w}>`).join(', ')}! You won **${g.prize}**! Check your DMs to claim it.`,
         allowedMentions: { users: g.winnerIds },
         reply: message ? { messageReference: message.id, failIfNotExists: false } : undefined,
       })
@@ -253,7 +386,7 @@ async function finish(client, id) {
 
   await log(
     client,
-    `# 🎉 Giveaway Ended\n` +
+    `# Giveaway Ended\n` +
       `**Prize:** ${g.prize}\n` +
       `**Host:** <@${g.hostId}>\n` +
       `**Entries:** ${g.entries.length}\n` +
@@ -265,19 +398,27 @@ async function finish(client, id) {
 }
 
 let timer = null;
+let busy = false;
 
 function startTimer(client) {
   if (timer) return;
 
   timer = setInterval(async () => {
-    const now = Date.now();
+    if (busy) return;
+    busy = true;
 
-    for (const g of Object.values(load())) {
-      if (g.status === 'active' && g.endsAt <= now) {
-        await finish(client, g.id).catch((error) => console.error('[giveaway] finish failed:', error));
+    try {
+      const now = Date.now();
+
+      for (const g of Object.values(load())) {
+        if (g.status === 'active' && g.endsAt <= now) {
+          await finish(client, g.id).catch((error) => console.error('[giveaway] finish failed:', error));
+        }
       }
+    } finally {
+      busy = false;
     }
-  }, 15_000);
+  }, 1000);
 }
 
 // ==========================================
@@ -297,10 +438,29 @@ async function onEnter(interaction) {
     return reply(interaction, 'You have already entered this giveaway.');
   }
 
+  const member = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
+
+  if (!member) {
+    return reply(interaction, 'I could not check your membership. Please try again.');
+  }
+
+  const failed = checkRequirements(member, g);
+
+  if (failed.length) {
+    return reply(interaction, `You do not meet the requirements:\n${failed.map((f) => `- ${f}`).join('\n')}`);
+  }
+
   g.entries.push(interaction.user.id);
+
+  const weight = entryWeight(member, g);
+  if (weight > 1) {
+    g.weights = g.weights ?? {};
+    g.weights[interaction.user.id] = weight;
+  }
+
   save();
 
-  return interaction.update({ components: [activeView(g)] });
+  return interaction.update({ components: activeComponents(g), allowedMentions: { parse: [] } });
 }
 
 async function onClaim(interaction) {
@@ -343,7 +503,7 @@ async function onClaim(interaction) {
       name,
       type: ChannelType.GuildText,
       parent: config.tickets?.categoryId || undefined,
-      topic: `Giveaway claim: ${g.prize} (${uid})`,
+      topic: `Giveaway claim: ${g.prize} (${uid})`.slice(0, 1024),
       permissionOverwrites: [
         { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
         { id: uid, allow },
@@ -369,9 +529,10 @@ async function onClaim(interaction) {
       components: [
         new ContainerBuilder().addTextDisplayComponents(
           new TextDisplayBuilder().setContent(
-            `# 🎁 Giveaway Claim\n` +
+            `# Giveaway Claim\n` +
+              `-# Prize: ${g.prize}\n` +
+              `-# Hosted by: <@${g.hostId}>\n\n` +
               `<@${uid}> won **${g.prize}**.\n` +
-              `**Hosted by:** <@${g.hostId}>\n` +
               `[Jump to giveaway](${link(g)})\n\n` +
               (ping ? `${ping} please help them claim their prize.` : 'A staff member will be with you shortly.')
           )
@@ -384,7 +545,153 @@ async function onClaim(interaction) {
 
   await interaction.editReply({ components: [claimView(g, guild.name, ticket.id)] }).catch(() => {});
 
-  await log(client, `# 🎁 Prize Claim Opened\n<@${uid}> opened a claim for **${g.prize}**: ${ticket}`);
+  await log(client, `# Prize Claim Opened\n<@${uid}> opened a claim for **${g.prize}**: ${ticket}`);
+}
+
+// ==========================================
+// COMMAND LOGIC (shared by slash and prefix)
+// ==========================================
+
+// ctx: { client, guild, user, sub, opts, respond }
+async function handle(ctx) {
+  const { client, guild, user, sub, opts, respond } = ctx;
+  const data = load();
+
+  if (sub === 'start') {
+    const hostId = opts.hostId ?? user.id;
+
+    if (!(await guild.members.fetch(hostId).catch(() => null))) {
+      return respond('That host is not in this server.');
+    }
+
+    // Giveaways always go in the configured channel (falls back to the current channel if none is set)
+    const target = cfg.channelId
+      ? await client.channels.fetch(cfg.channelId).catch(() => null)
+      : ctx.channel;
+
+    if (!target || !target.isTextBased()) {
+      return respond('I could not find the giveaway channel. Check `giveaway.channelId` in the config.');
+    }
+
+    const g = {
+      id: null,
+      guildId: guild.id,
+      channelId: target.id,
+      hostId,
+      prize: opts.prize,
+      winners: opts.winners,
+      endsAt: Date.now() + opts.duration,
+      requirements: opts.requirements,
+      entries: [],
+      weights: {},
+      winnerIds: [],
+      claims: {},
+      status: 'active',
+    };
+
+    let sent;
+
+    try {
+      sent = await target.send({
+        components: activeComponents(g),
+        flags: V2,
+        // Only the giveaway role is pinged. The host and role mentions in the text are display only.
+        allowedMentions: cfg.pingRoleId ? { roles: [cfg.pingRoleId] } : { parse: [] },
+      });
+    } catch (error) {
+      console.error('[giveaway] Could not post giveaway:', error);
+      return respond('I could not post in the giveaway channel. Check that I can view and send messages there.');
+    }
+
+    g.id = sent.id;
+    data[g.id] = g;
+    save();
+
+    await log(
+      client,
+      `# Giveaway Started\n` +
+        `**Prize:** ${g.prize}\n` +
+        `**Winners:** ${g.winners}\n` +
+        `**Host:** <@${g.hostId}>\n` +
+        (hostId !== user.id ? `**Started by:** <@${user.id}>\n` : '') +
+        `[Jump to giveaway](${link(g)})`
+    );
+
+    return respond(`Giveaway started in <#${target.id}>: ${link(g)}`);
+  }
+
+  if (sub === 'list') {
+    const active = Object.values(data).filter((g) => g.guildId === guild.id && g.status === 'active');
+
+    if (!active.length) return respond('There are no active giveaways.');
+
+    return respond(
+      active
+        .map(
+          (g) =>
+            `**${g.prize}**: ${g.entries.length} entries, ends <t:${Math.floor(g.endsAt / 1000)}:R> (\`${g.id}\`)`
+        )
+        .join('\n')
+    );
+  }
+
+  // end, reroll, cancel
+  const g = data[opts.id];
+
+  if (!g || g.guildId !== guild.id) {
+    return respond('I could not find a giveaway with that message ID. Use the list command to see active ones.');
+  }
+
+  if (sub === 'end') {
+    if (g.status !== 'active') return respond('That giveaway has already finished.');
+    await finish(client, g.id);
+    return respond('Giveaway ended.');
+  }
+
+  if (sub === 'cancel') {
+    if (g.status !== 'active') return respond('That giveaway has already finished.');
+
+    g.status = 'cancelled';
+    save();
+
+    const { message: original } = await getMessage(client, g);
+    await original?.edit({ components: [endedView(g)], allowedMentions: { parse: [] } }).catch(() => {});
+
+    await log(client, `# Giveaway Cancelled\n**Prize:** ${g.prize}\nCancelled by <@${user.id}>`);
+
+    return respond('Giveaway cancelled.');
+  }
+
+  // reroll
+  if (g.status !== 'ended') return respond('You can only reroll a giveaway that has ended.');
+
+  const count = Math.min(Math.max(opts.count || 1, 1), MAX_WINNERS);
+  const fresh = await pickWinners(guild, g, count, g.winnerIds);
+
+  if (!fresh.length) return respond('There are no other valid entries to reroll.');
+
+  g.winnerIds.push(...fresh);
+  save();
+
+  const { channel, message: original } = await getMessage(client, g);
+
+  await original?.edit({ components: [endedView(g)], allowedMentions: { parse: [] } }).catch(() => {});
+
+  await channel
+    ?.send({
+      content: `New winner${fresh.length > 1 ? 's' : ''} for **${g.prize}**: ${fresh.map((w) => `<@${w}>`).join(', ')}! Check your DMs to claim it.`,
+      allowedMentions: { users: fresh },
+    })
+    .catch(() => {});
+
+  await notifyWinners(client, g, guild, channel, fresh);
+
+  await log(
+    client,
+    `# Giveaway Rerolled\n**Prize:** ${g.prize}\n**New winners:** ${fresh.map((w) => `<@${w}> (${w})`).join(', ')}\nRerolled by <@${user.id}>`
+  );
+
+  return respond('Rerolled.');
 }
 
 // ==========================================
@@ -393,13 +700,125 @@ async function onClaim(interaction) {
 
 const HELP =
   '**Giveaway commands**\n' +
-  '`>giveaway start <time> <winners> <prize>` e.g. `>giveaway start 1h 2 Robux`\n' +
+  '`>giveaway start <time> <winners> <prize> [options]`\n' +
   '`>giveaway end <message id>`\n' +
   '`>giveaway reroll <message id> [count]`\n' +
   '`>giveaway cancel <message id>`\n' +
-  '`>giveaway list`';
+  '`>giveaway list`\n\n' +
+  '**Time:** `30s`, `10m`, `2h`, `1d12h`, `2w`, `3mo`, `1y` (1 second to 10 years)\n' +
+  '**Options** (put them after the prize):\n' +
+  '`--host @user` who is hosting (defaults to you)\n' +
+  '`--role @role @role2` must have all of these roles\n' +
+  '`--blocked @role` cannot enter with this role\n' +
+  '`--account-age 7d` Discord account must be this old\n' +
+  '`--server-age 3d` must have been in the server this long\n' +
+  '`--bonus @role:3` this role gets 3 extra entries (can be used more than once)\n' +
+  '`--note text` extra requirement shown on the giveaway (not enforced)\n\n' +
+  'Example: `>giveaway start 1d 2 Nitro --host @someone --role @Member --account-age 30d`';
 
-async function giveawayCommand(message) {
+function parsePrefixStart(args) {
+  const duration = parseDuration(args[0]);
+
+  if (!duration) {
+    return { error: 'Invalid duration. Use something like `30s`, `10m`, `2h`, `1d12h`, `2w`, `3mo` or `1y` (1 second to 10 years).' };
+  }
+
+  const winners = Number(args[1]);
+
+  if (!Number.isInteger(winners) || winners < 1 || winners > MAX_WINNERS) {
+    return { error: `Winners must be a number from 1 to ${MAX_WINNERS}.` };
+  }
+
+  const rest = args.slice(2);
+  const flagAt = rest.findIndex((t) => t.startsWith('--'));
+  const prize = (flagAt === -1 ? rest : rest.slice(0, flagAt)).join(' ');
+
+  if (!prize) return { error: 'You need to give a prize.' };
+  if (prize.length > MAX_PRIZE_LENGTH) return { error: `The prize can be at most ${MAX_PRIZE_LENGTH} characters.` };
+
+  // Group the tokens after each --flag
+  const flags = [];
+
+  if (flagAt !== -1) {
+    let current = null;
+
+    for (const token of rest.slice(flagAt)) {
+      if (token.startsWith('--')) {
+        current = { name: token.slice(2).toLowerCase(), parts: [] };
+        flags.push(current);
+      } else {
+        current.parts.push(token);
+      }
+    }
+  }
+
+  const requirements = { roleIds: [], blockedRoleIds: [], minAccountAge: 0, minServerAge: 0, bonus: [], note: '' };
+  let hostId = null;
+
+  for (const flag of flags) {
+    const value = flag.parts.join(' ');
+
+    switch (flag.name) {
+      case 'host': {
+        hostId = idsIn(value)[0];
+        if (!hostId) return { error: 'Use `--host @user` (mention them or paste their ID).' };
+        break;
+      }
+
+      case 'role': {
+        const ids = idsIn(value);
+        if (!ids.length) return { error: 'Use `--role @role` (mention the role or paste its ID).' };
+        requirements.roleIds.push(...ids);
+        break;
+      }
+
+      case 'blocked': {
+        const ids = idsIn(value);
+        if (!ids.length) return { error: 'Use `--blocked @role` (mention the role or paste its ID).' };
+        requirements.blockedRoleIds.push(...ids);
+        break;
+      }
+
+      case 'account-age': {
+        const ms = parseDuration(value);
+        if (!ms) return { error: 'Invalid `--account-age`. Use something like `7d` or `2w`.' };
+        requirements.minAccountAge = ms;
+        break;
+      }
+
+      case 'server-age': {
+        const ms = parseDuration(value);
+        if (!ms) return { error: 'Invalid `--server-age`. Use something like `3d` or `1w`.' };
+        requirements.minServerAge = ms;
+        break;
+      }
+
+      case 'bonus': {
+        const pairs = [...value.matchAll(/(\d{15,22})>?[\s:=x]+(\d{1,3})(?!\d)/g)];
+        if (!pairs.length) return { error: 'Use `--bonus @role:3` (the role, then how many extra entries).' };
+        for (const p of pairs) {
+          const entries = Number(p[2]);
+          if (entries < 1 || entries > 100) return { error: 'Bonus entries must be from 1 to 100.' };
+          requirements.bonus.push({ roleId: p[1], entries });
+        }
+        break;
+      }
+
+      case 'note': {
+        if (!value) return { error: 'Use `--note some text`.' };
+        requirements.note = value.slice(0, 300);
+        break;
+      }
+
+      default:
+        return { error: `Unknown option \`--${flag.name}\`.\n\n${HELP}` };
+    }
+  }
+
+  return { opts: { duration, winners, prize, hostId, requirements } };
+}
+
+async function giveawayPrefix(message) {
   startTimer(message.client);
 
   if (!message.guild) return;
@@ -410,149 +829,174 @@ async function giveawayCommand(message) {
 
   const args = message.content.slice(config.prefix.length).trim().split(/\s+/).slice(1);
   const sub = (args.shift() ?? '').toLowerCase();
-  const data = load();
+
+  let opts = {};
 
   if (sub === 'start') {
-    const ms = parseDuration(args[0]);
-    const winners = Number(args[1]);
-    const prize = args.slice(2).join(' ');
+    const parsed = parsePrefixStart(args);
+    if (parsed.error) return msgReply(message, parsed.error);
+    opts = parsed.opts;
+  } else if (['end', 'reroll', 'cancel'].includes(sub)) {
+    opts = { id: args[0], count: Number(args[1]) || 1 };
+  } else if (sub !== 'list') {
+    return msgReply(message, HELP);
+  }
 
-    if (!ms || !Number.isInteger(winners) || winners < 1 || winners > 20 || !prize) {
-      return msgReply(
-        message,
-        'Usage: `>giveaway start <time> <winners> <prize>` (time like `30m`, `2h`, `1d`; 1 to 20 winners).'
-      );
-    }
+  return handle({
+    client: message.client,
+    guild: message.guild,
+    channel: message.channel,
+    user: message.author,
+    sub,
+    opts,
+    respond: (text) => msgReply(message, text),
+  });
+}
 
-    // Giveaways always go in the configured channel (falls back to the current channel if none is set)
-    const target = cfg.channelId
-      ? await message.client.channels.fetch(cfg.channelId).catch(() => null)
-      : message.channel;
+// ==========================================
+// SLASH COMMAND
+// ==========================================
 
-    if (!target || !target.isTextBased()) {
-      return msgReply(message, 'I could not find the giveaway channel. Check `giveaway.channelId` in the config.');
-    }
+const data = new SlashCommandBuilder()
+  .setName('giveaway')
+  .setDescription('Manage giveaways')
+  .addSubcommand((s) =>
+    s
+      .setName('start')
+      .setDescription('Start a giveaway')
+      .addStringOption((o) =>
+        o.setName('duration').setDescription('How long it runs, e.g. 30s, 10m, 2h, 1d12h, 2w, 3mo, 1y').setRequired(true)
+      )
+      .addIntegerOption((o) =>
+        o.setName('winners').setDescription('Number of winners').setMinValue(1).setMaxValue(MAX_WINNERS).setRequired(true)
+      )
+      .addStringOption((o) =>
+        o.setName('prize').setDescription('What is being given away').setMaxLength(MAX_PRIZE_LENGTH).setRequired(true)
+      )
+      .addUserOption((o) => o.setName('host').setDescription('Who is hosting it (defaults to you)'))
+      .addRoleOption((o) => o.setName('required_role').setDescription('Entrants must have this role'))
+      .addRoleOption((o) => o.setName('blocked_role').setDescription('Entrants cannot have this role'))
+      .addStringOption((o) =>
+        o.setName('account_age').setDescription('Minimum Discord account age, e.g. 7d')
+      )
+      .addStringOption((o) =>
+        o.setName('server_age').setDescription('Minimum time in the server, e.g. 3d')
+      )
+      .addRoleOption((o) => o.setName('bonus_role').setDescription('Role that gets extra entries'))
+      .addIntegerOption((o) =>
+        o.setName('bonus_entries').setDescription('Extra entries for the bonus role (default 1)').setMinValue(1).setMaxValue(100)
+      )
+      .addStringOption((o) =>
+        o.setName('note').setDescription('Extra requirement shown on the giveaway (not enforced)').setMaxLength(300)
+      )
+  )
+  .addSubcommand((s) =>
+    s
+      .setName('end')
+      .setDescription('End a giveaway now and pick the winners')
+      .addStringOption((o) => o.setName('message_id').setDescription('The giveaway message ID').setRequired(true))
+  )
+  .addSubcommand((s) =>
+    s
+      .setName('reroll')
+      .setDescription('Pick new winners for an ended giveaway')
+      .addStringOption((o) => o.setName('message_id').setDescription('The giveaway message ID').setRequired(true))
+      .addIntegerOption((o) =>
+        o.setName('count').setDescription('How many new winners (default 1)').setMinValue(1).setMaxValue(MAX_WINNERS)
+      )
+  )
+  .addSubcommand((s) =>
+    s
+      .setName('cancel')
+      .setDescription('Cancel a running giveaway')
+      .addStringOption((o) => o.setName('message_id').setDescription('The giveaway message ID').setRequired(true))
+  )
+  .addSubcommand((s) => s.setName('list').setDescription('List active giveaways'));
 
-    const g = {
-      id: null,
-      guildId: message.guild.id,
-      channelId: target.id,
-      hostId: message.author.id,
-      prize,
-      winners,
-      endsAt: Date.now() + ms,
-      entries: [],
-      winnerIds: [],
-      claims: {},
-      status: 'active',
+function parseSlashStart(interaction) {
+  const o = interaction.options;
+
+  const duration = parseDuration(o.getString('duration'));
+
+  if (!duration) {
+    return { error: 'Invalid duration. Use something like `30s`, `10m`, `2h`, `1d12h`, `2w`, `3mo` or `1y` (1 second to 10 years).' };
+  }
+
+  const requirements = { roleIds: [], blockedRoleIds: [], minAccountAge: 0, minServerAge: 0, bonus: [], note: '' };
+
+  const requiredRole = o.getRole('required_role');
+  if (requiredRole) requirements.roleIds.push(requiredRole.id);
+
+  const blockedRole = o.getRole('blocked_role');
+  if (blockedRole) requirements.blockedRoleIds.push(blockedRole.id);
+
+  const accountAge = o.getString('account_age');
+  if (accountAge) {
+    requirements.minAccountAge = parseDuration(accountAge);
+    if (!requirements.minAccountAge) return { error: 'Invalid `account_age`. Use something like `7d` or `2w`.' };
+  }
+
+  const serverAge = o.getString('server_age');
+  if (serverAge) {
+    requirements.minServerAge = parseDuration(serverAge);
+    if (!requirements.minServerAge) return { error: 'Invalid `server_age`. Use something like `3d` or `1w`.' };
+  }
+
+  const bonusRole = o.getRole('bonus_role');
+  const bonusEntries = o.getInteger('bonus_entries');
+
+  if (bonusEntries && !bonusRole) return { error: 'Pick a `bonus_role` to go with `bonus_entries`.' };
+  if (bonusRole) requirements.bonus.push({ roleId: bonusRole.id, entries: bonusEntries ?? 1 });
+
+  requirements.note = o.getString('note') ?? '';
+
+  return {
+    opts: {
+      duration,
+      winners: o.getInteger('winners'),
+      prize: o.getString('prize'),
+      hostId: o.getUser('host')?.id ?? null,
+      requirements,
+    },
+  };
+}
+
+async function execute(interaction) {
+  startTimer(interaction.client);
+
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+  const respond = (text) => interaction.editReply({ content: text, allowedMentions: { parse: [] } });
+
+  if (!interaction.guild) return respond('Use this command in a server.');
+
+  if (!isManager(interaction.member)) {
+    return respond('You do not have permission to manage giveaways.');
+  }
+
+  const sub = interaction.options.getSubcommand();
+  let opts = {};
+
+  if (sub === 'start') {
+    const parsed = parseSlashStart(interaction);
+    if (parsed.error) return respond(parsed.error);
+    opts = parsed.opts;
+  } else if (['end', 'reroll', 'cancel'].includes(sub)) {
+    opts = {
+      id: interaction.options.getString('message_id').trim(),
+      count: interaction.options.getInteger('count') ?? 1,
     };
-
-    let sent;
-
-    try {
-      sent = await target.send({
-        components: [activeView(g)],
-        flags: V2,
-        allowedMentions: { parse: [] },
-      });
-    } catch (error) {
-      console.error('[giveaway] Could not post giveaway:', error);
-      return msgReply(message, 'I could not post in the giveaway channel. Check that I can view and send messages there.');
-    }
-
-    g.id = sent.id;
-    data[g.id] = g;
-    save();
-
-    await log(
-      message.client,
-      `# 🎉 Giveaway Started\n**Prize:** ${prize}\n**Winners:** ${winners}\n**Host:** <@${g.hostId}>\n[Jump to giveaway](${link(g)})`
-    );
-
-    return msgReply(message, `Giveaway started in <#${target.id}>: ${link(g)}`);
   }
 
-  if (sub === 'list') {
-    const active = Object.values(data).filter(
-      (g) => g.guildId === message.guild.id && g.status === 'active'
-    );
-
-    if (!active.length) return msgReply(message, 'There are no active giveaways.');
-
-    return msgReply(
-      message,
-      active
-        .map(
-          (g) =>
-            `**${g.prize}**: ${g.entries.length} entries, ends <t:${Math.floor(g.endsAt / 1000)}:R> (\`${g.id}\`)`
-        )
-        .join('\n')
-    );
-  }
-
-  if (['end', 'reroll', 'cancel'].includes(sub)) {
-    const g = data[args[0]];
-
-    if (!g || g.guildId !== message.guild.id) {
-      return msgReply(message, 'I could not find a giveaway with that message ID. Use `>giveaway list`.');
-    }
-
-    if (sub === 'end') {
-      if (g.status !== 'active') return msgReply(message, 'That giveaway has already finished.');
-      await finish(message.client, g.id);
-      return msgReply(message, 'Giveaway ended.');
-    }
-
-    if (sub === 'cancel') {
-      if (g.status !== 'active') return msgReply(message, 'That giveaway has already finished.');
-
-      g.status = 'cancelled';
-      save();
-
-      const { message: original } = await getMessage(message.client, g);
-      await original?.edit({ components: [endedView(g)] }).catch(() => {});
-
-      await log(
-        message.client,
-        `# 🚫 Giveaway Cancelled\n**Prize:** ${g.prize}\nCancelled by <@${message.author.id}>`
-      );
-
-      return msgReply(message, 'Giveaway cancelled.');
-    }
-
-    // reroll
-    if (g.status !== 'ended') return msgReply(message, 'You can only reroll a giveaway that has ended.');
-
-    const count = Math.min(Math.max(Number(args[1]) || 1, 1), 20);
-    const fresh = await pickWinners(message.guild, g, count, g.winnerIds);
-
-    if (!fresh.length) return msgReply(message, 'There are no other valid entries to reroll.');
-
-    g.winnerIds.push(...fresh);
-    save();
-
-    const { channel, message: original } = await getMessage(message.client, g);
-
-    await original?.edit({ components: [endedView(g)] }).catch(() => {});
-
-    await channel
-      ?.send({
-        content: `🎉 New winner${fresh.length > 1 ? 's' : ''} for **${g.prize}**: ${fresh.map((w) => `<@${w}>`).join(', ')}! Check your DMs to claim it.`,
-        allowedMentions: { users: fresh },
-      })
-      .catch(() => {});
-
-    await notifyWinners(message.client, g, message.guild, channel, fresh);
-
-    await log(
-      message.client,
-      `# 🔁 Giveaway Rerolled\n**Prize:** ${g.prize}\n**New winners:** ${fresh.map((w) => `<@${w}> (${w})`).join(', ')}\nRerolled by <@${message.author.id}>`
-    );
-
-    return msgReply(message, 'Rerolled.');
-  }
-
-  return msgReply(message, HELP);
+  return handle({
+    client: interaction.client,
+    guild: interaction.guild,
+    channel: interaction.channel,
+    user: interaction.user,
+    sub,
+    opts,
+    respond,
+  });
 }
 
 // ==========================================
@@ -564,8 +1008,13 @@ module.exports = {
   // so giveaways that ended while the bot was offline finish right away.
   onReady: startTimer,
 
+  // Slash command: /giveaway (standard data + execute shape)
+  data,
+  execute,
+
+  // Prefix command: >giveaway
   prefixCommands: {
-    giveaway: giveawayCommand,
+    giveaway: giveawayPrefix,
   },
 
   buttons: {

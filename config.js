@@ -61,12 +61,21 @@ module.exports = {
 
   // ==========================================
   // GIVEAWAYS
-  // Commands: >giveaway start <time> <winners> <prize>, end, reroll, cancel, list
+  // Prefix: >giveaway start <time> <winners> <prize> [--host @user] [--role @role] [--blocked @role]
+  //         [--account-age 7d] [--server-age 3d] [--bonus @role:3] [--note text]
+  //         >giveaway end | reroll | cancel <message id>, >giveaway list
+  // Slash:  /giveaway start | end | reroll | cancel | list
   // ==========================================
   giveaway: {
     // Channel every giveaway is posted in, no matter where the command is run.
     // Leave '' to post in the channel the command was used in.
     channelId: '1566066037030518882',
+
+    // Role pinged (in its own container above the giveaway) when a giveaway starts. Leave '' for no ping.
+    pingRoleId: '1566066035117793439',
+
+    // Emoji on the Enter button. Leave '' for no emoji.
+    buttonEmoji: '🎉',
 
     // Where giveaway starts, wins, rerolls, cancellations and claim tickets are logged
     logChannelId: '',
