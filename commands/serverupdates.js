@@ -20,12 +20,15 @@ const V2 = MessageFlags.IsComponentsV2;
 const EPHEMERAL = MessageFlags.Ephemeral;
 const cfg = config.serverUpdates ?? {};
 
+// Channel every server update is posted in
+const UPDATES_CHANNEL_ID = '1566066036317618266';
+
 const TYPES = {
-  update: { label: 'Server Update', color: 0x5865f2 },
-  game: { label: 'Game Update', color: 0x9b59b6 },
-  announcement: { label: 'Announcement', color: 0xf1c40f },
-  event: { label: 'Event', color: 0x2ecc71 },
-  maintenance: { label: 'Maintenance', color: 0xe67e22 },
+  update: { label: 'Server Update' },
+  game: { label: 'Game Update' },
+  announcement: { label: 'Announcement' },
+  event: { label: 'Event' },
+  maintenance: { label: 'Maintenance' },
 };
 
 const TYPE_CHOICES = Object.entries(TYPES).map(([value, t]) => ({ name: t.label, value }));
@@ -78,12 +81,10 @@ const say = (interaction, content) =>
 // VIEWS
 // ==========================================
 
-// One container: banner, text, image, footer. No separators.
+// One container: banner, text, image, footer. No separators, no accent colour.
 function updateView(r) {
   const type = TYPES[r.type] ?? TYPES.update;
   const c = new ContainerBuilder();
-
-  if (cfg.accentColors) c.setAccentColor(type.color);
 
   if (config.banners?.updates) c.addMediaGalleryComponents(gallery(config.banners.updates));
 
@@ -188,12 +189,10 @@ async function post(interaction) {
     return say(interaction, 'The image link must start with `https://`.');
   }
 
-  const target = cfg.channelId
-    ? await interaction.client.channels.fetch(cfg.channelId).catch(() => null)
-    : interaction.channel;
+  const target = await interaction.client.channels.fetch(UPDATES_CHANNEL_ID).catch(() => null);
 
   if (!target || !target.isTextBased()) {
-    return say(interaction, 'I could not find the updates channel. Check `serverUpdates.channelId` in the config.');
+    return say(interaction, `I could not find the updates channel (<#${UPDATES_CHANNEL_ID}>). Check that I can view it.`);
   }
 
   const submitted = await askModal(interaction);
