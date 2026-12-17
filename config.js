@@ -23,6 +23,8 @@ module.exports = {
     infraction: 'https://cdn.phototourl.com/member/2026-12-15-7cb5a9a1-14cd-4b48-afbd-c354812ead1c.png',
     // Paste your security channel banner link here
     security: 'https://cdn.phototourl.com/member/2026-12-15-32d9ba38-db1a-4e10-87ba-6e3c5afae11a.png',
+    // Paste your giveaway banner link here
+    giveaway: '',
   },
 
   // Roles that count as staff for /promote, /infract, /session and partnership decisions. Administrators always count.
@@ -55,6 +57,25 @@ module.exports = {
     postChannelId: '1566066037269602457',
     // Role pinged on every new submission (High Rankings). Members with this role can also accept or deny.
     approvalPingRoleId: '1566066035218448454',
+  },
+
+  // ==========================================
+  // GIVEAWAYS
+  // Commands: >giveaway start <time> <winners> <prize>, end, reroll, cancel, list
+  // ==========================================
+  giveaway: {
+    // Channel every giveaway is posted in, no matter where the command is run.
+    // Leave '' to post in the channel the command was used in.
+    channelId: '1566066037030518882',
+
+    // Where giveaway starts, wins, rerolls, cancellations and claim tickets are logged
+    logChannelId: '',
+
+    // Roles that can manage giveaways. Administrators and staffRoleIds always can.
+    managerRoleIds: [],
+
+    // Roles that can see claim tickets. Leave [] to use the General ticket roles.
+    claimRoleIds: [],
   },
 
   // ==========================================
