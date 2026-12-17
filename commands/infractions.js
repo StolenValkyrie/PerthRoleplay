@@ -8,6 +8,9 @@ const {
   truncate,
 } = require('../lib/helpers');
 
+const { TYPES, typeLabel } = require('../lib/infractions');
+const targets = require('../lib/targets');
+
 // ==========================================
 // GET USER INFRACTIONS
 // ==========================================
@@ -27,36 +30,29 @@ function formatInfractions(user, records) {
     return `<@${user.id}> has no infractions.`;
   }
 
+  // "Notice: 1 • Warning: 2 • Strike: 0 • Termination: 0"
+  const counts = Object.entries(TYPES).map(
+    ([key, { label }]) => `${label}: ${records.filter((r) => r.type === key).length}`
+  );
+
+  const older = records.filter((r) => !TYPES[r.type]).length;
+  if (older) counts.push(`Older: ${older}`);
+
   const lines = records
     .slice(0, 10)
     .map(
       (r) =>
-        `\`${r.id}\` <t:${r.date}:d> by <@${r.staffId}>: ${truncate(r.reason, 80)}`
+        `\`${r.id}\` **${typeLabel(r.type)}** <t:${r.date}:d> by <@${r.staffId}>: ${truncate(r.reason, 80)}` +
+        (r.notes ? `\n> Notes: ${truncate(r.notes, 80)}` : '')
     );
 
   const more = records.length > 10 ? `\nShowing the latest 10 of ${records.length}.` : '';
 
   return (
     `**Infractions for <@${user.id}>** (${records.length})\n` +
+    `${counts.join(' • ')}\n\n` +
     `${lines.join('\n')}${more}`
   );
-}
-
-// ==========================================
-// PREFIX USER RESOLVER
-// ==========================================
-
-async function resolveUser(message, argument) {
-  const mentionedUser = message.mentions.users.first();
-
-  if (mentionedUser) return mentionedUser;
-  if (!argument) return null;
-
-  const userId = argument.replace(/[<@!>]/g, '');
-
-  if (!/^\d{17,20}$/.test(userId)) return null;
-
-  return message.client.users.fetch(userId).catch(() => null);
 }
 
 // ==========================================
@@ -82,20 +78,22 @@ module.exports = {
     return reply(interaction, formatInfractions(user, getInfractions(user.id)));
   },
 
-  // Prefix: >infractions @user
+  // Prefix: >infractions <member>   (partial usernames work)
   prefixCommands: {
-    async infractions(message, args) {
+    async infractions(message, args, rest) {
       if (!isStaff(message.member)) {
         return msgReply(message, 'You do not have permission to use this.');
       }
 
-      const user = await resolveUser(message, args[0]);
+      const { query } = targets.splitTarget(rest);
 
-      if (!user) {
-        return msgReply(message, 'Usage: `>infractions @user`\nYou can also provide a user ID.');
+      if (!query) {
+        return msgReply(message, 'Usage: `>infractions <member>`\nPartial usernames work.');
       }
 
-      return msgReply(message, formatInfractions(user, getInfractions(user.id)));
+      return targets.withTarget(message, query, { partial: true, allowOutsider: true }, (target, ctx) =>
+        ctx.reply(formatInfractions(target.user, getInfractions(target.id)))
+      );
     },
   },
 };

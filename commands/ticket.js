@@ -13,6 +13,8 @@ const {
   ctxFromMessage,
 } = require('../lib/tickets');
 
+const targets = require('../lib/targets');
+
 // >ticket reply uses the same code as >ticketreply
 const supportPanel = require('./supportpanel');
 
@@ -22,28 +24,6 @@ const MEMBER_PERMS = {
   ReadMessageHistory: true,
   AttachFiles: true,
 };
-
-// ==========================================
-// PREFIX USER RESOLVER
-// ==========================================
-
-async function resolveUser(message, argument) {
-  const mentionedUser = message.mentions.users.first();
-
-  if (mentionedUser) return mentionedUser;
-
-  if (!argument) return null;
-
-  const userId = argument.replace(/[<@!>]/g, '');
-
-  if (!/^\d{17,20}$/.test(userId)) return null;
-
-  try {
-    return await message.client.users.fetch(userId);
-  } catch {
-    return null;
-  }
-}
 
 // ==========================================
 // TICKET PERMISSION CHECK
@@ -141,7 +121,7 @@ module.exports = {
   },
 
   // ========================================
-  // PREFIX COMMAND: >ticket add|remove|close
+  // PREFIX COMMAND: >ticket add|remove|close|reply
   // ========================================
 
   prefixCommands: {
@@ -172,10 +152,11 @@ module.exports = {
         return msgReply(
           message,
           'Ticket commands:\n' +
-            '`>ticket add @user`\n' +
-            '`>ticket remove @user`\n' +
+            '`>ticket add <member>`\n' +
+            '`>ticket remove <member>`\n' +
             '`>ticket close [reason]`\n' +
-            '`>ticket reply <ticket channel id or name> <text> <yes|no>`'
+            '`>ticket reply <ticket channel id or name> <text> <yes|no>`\n' +
+            'Partial usernames work for add and remove.'
         );
       }
 
@@ -192,30 +173,36 @@ module.exports = {
         return closeTicket(ctxFromMessage(message), ticket, reason);
       }
 
-      const user = await resolveUser(message, args[1]);
+      // ADD / REMOVE (partial usernames work)
+      const { query } = targets.splitTarget(rest.slice(sub.length));
 
-      if (!user) {
+      if (!query) {
         return msgReply(
           message,
-          `Usage: \`>ticket ${sub} @user\`\nYou can also provide a user ID.`
+          `Usage: \`>ticket ${sub} <member>\`\nPartial usernames work. You can also use a mention or an ID.`
         );
       }
 
-      // ADD
-      if (sub === 'add') {
-        await message.channel.permissionOverwrites.edit(user.id, MEMBER_PERMS);
+      return targets.withTarget(
+        message,
+        query,
+        { partial: true, allowOutsider: sub === 'remove' },
+        async (target, ctx) => {
+          if (sub === 'add') {
+            await message.channel.permissionOverwrites.edit(target.id, MEMBER_PERMS);
 
-        return msgReply(message, `Added <@${user.id}> to this ticket.`);
-      }
+            return ctx.reply(`Added <@${target.id}> to this ticket.`);
+          }
 
-      // REMOVE
-      if (user.id === ticket.openerId) {
-        return msgReply(message, 'You cannot remove the person who opened the ticket.');
-      }
+          if (target.id === ticket.openerId) {
+            return ctx.reply('You cannot remove the person who opened the ticket.');
+          }
 
-      await message.channel.permissionOverwrites.delete(user.id);
+          await message.channel.permissionOverwrites.delete(target.id);
 
-      return msgReply(message, `Removed <@${user.id}> from this ticket.`);
+          return ctx.reply(`Removed <@${target.id}> from this ticket.`);
+        }
+      );
     },
   },
 };

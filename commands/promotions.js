@@ -8,6 +8,8 @@ const {
   truncate,
 } = require('../lib/helpers');
 
+const targets = require('../lib/targets');
+
 function getPromotions(userId) {
   return Object.values(loadStore('promotions'))
     .filter((record) => record.userId === userId)
@@ -35,19 +37,6 @@ function formatPromotions(user, records) {
   );
 }
 
-async function resolveUser(message, argument) {
-  const mentionedUser = message.mentions.users.first();
-
-  if (mentionedUser) return mentionedUser;
-  if (!argument) return null;
-
-  const userId = argument.replace(/[<@!>]/g, '');
-
-  if (!/^\d{17,20}$/.test(userId)) return null;
-
-  return message.client.users.fetch(userId).catch(() => null);
-}
-
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('promotions')
@@ -67,20 +56,22 @@ module.exports = {
     return reply(interaction, formatPromotions(user, getPromotions(user.id)));
   },
 
-  // Prefix: >promotions @user
+  // Prefix: >promotions <member>   (partial usernames work)
   prefixCommands: {
-    async promotions(message, args) {
+    async promotions(message, args, rest) {
       if (!isStaff(message.member)) {
         return msgReply(message, 'You do not have permission to use this.');
       }
 
-      const user = await resolveUser(message, args[0]);
+      const { query } = targets.splitTarget(rest);
 
-      if (!user) {
-        return msgReply(message, 'Usage: `>promotions @user`\nYou can also provide a user ID.');
+      if (!query) {
+        return msgReply(message, 'Usage: `>promotions <member>`\nPartial usernames work.');
       }
 
-      return msgReply(message, formatPromotions(user, getPromotions(user.id)));
+      return targets.withTarget(message, query, { partial: true, allowOutsider: true }, (target, ctx) =>
+        ctx.reply(formatPromotions(target.user, getPromotions(target.id)))
+      );
     },
   },
 };

@@ -1,61 +1,10 @@
 const {
-  ActionRowBuilder,
-  ComponentType,
-  MessageFlags,
   PermissionFlagsBits,
   SlashCommandBuilder,
-  StringSelectMenuBuilder,
 } = require('discord.js');
 
 const { reply, msgReply } = require('../lib/helpers');
-
-const MAX_OPTIONS = 25; // Discord's limit for a dropdown
-
-// ==========================================
-// FIND MEMBERS (prefix command)
-// ==========================================
-
-// Accepts a mention, a user ID, or the start of a username / nickname.
-// Always returns an array: empty = no match, one = found, several = needs choosing.
-async function findMembers(guild, input) {
-  const value = String(input || '').trim();
-
-  if (!value) return [];
-
-  // Mention or ID
-  const id = value.replace(/[<@!>]/g, '');
-
-  if (/^\d{17,20}$/.test(id)) {
-    const member = await guild.members.fetch(id).catch(() => null);
-    return member ? [member] : [];
-  }
-
-  // Name search: usernames and nicknames that start with what was typed
-  const query = value.replace(/^@/, '');
-
-  const results = await guild.members
-    .search({ query, limit: MAX_OPTIONS })
-    .catch((error) => {
-      console.error('[ROLE SEARCH ERROR]', error);
-      return null;
-    });
-
-  if (!results?.size) return [];
-
-  const members = [...results.values()];
-
-  // If exactly one member matches the typed name fully, use them
-  // even when other members start with the same text
-  const lower = query.toLowerCase();
-
-  const exact = members.filter(
-    (m) =>
-      m.user.username.toLowerCase() === lower ||
-      m.displayName.toLowerCase() === lower
-  );
-
-  return exact.length === 1 ? exact : members;
-}
+const targets = require('../lib/targets');
 
 // ==========================================
 // FIND ROLE (prefix command)
@@ -183,77 +132,6 @@ const applyRole = (sub, guild, executor, target, role) =>
     : unassignRole(guild, executor, target, role);
 
 // ==========================================
-// DROPDOWN (when a name matches several members)
-// ==========================================
-
-async function chooseMember(message, members, sub, role) {
-  const select = new StringSelectMenuBuilder()
-    .setCustomId(`role_pick_${message.id}`)
-    .setPlaceholder('Select a member')
-    .addOptions(
-      members.map((m) => ({
-        label: m.displayName.slice(0, 100),
-        description: `@${m.user.username} (${m.id})`.slice(0, 100),
-        value: m.id,
-      }))
-    );
-
-  const action =
-    sub === 'add' ? `add **${role.name}** to` : `remove **${role.name}** from`;
-
-  const prompt = await message.reply({
-    content: `Multiple members match. Select who to ${action}:`,
-    components: [new ActionRowBuilder().addComponents(select)],
-    allowedMentions: { parse: [], repliedUser: false },
-  });
-
-  const collector = prompt.createMessageComponentCollector({
-    componentType: ComponentType.StringSelect,
-    time: 60_000,
-    max: 1,
-    // Only the person who ran the command can use the menu
-    filter: async (interaction) => {
-      if (interaction.user.id === message.author.id) return true;
-
-      await interaction
-        .reply({ content: 'This menu is not for you.', flags: MessageFlags.Ephemeral })
-        .catch(() => {});
-
-      return false;
-    },
-  });
-
-  collector.on('collect', async (interaction) => {
-    const target = await message.guild.members
-      .fetch(interaction.values[0])
-      .catch(() => null);
-
-    if (!target) {
-      return interaction.update({
-        content: 'That member is no longer in the server.',
-        components: [],
-      });
-    }
-
-    const result = await applyRole(sub, message.guild, message.member, target, role);
-
-    return interaction.update({
-      content: result.message,
-      components: [],
-      allowedMentions: { parse: [] },
-    });
-  });
-
-  collector.on('end', (collected, reason) => {
-    if (reason === 'time') {
-      prompt
-        .edit({ content: 'Selection timed out.', components: [] })
-        .catch(() => {});
-    }
-  });
-}
-
-// ==========================================
 // COMMAND
 // ==========================================
 
@@ -312,22 +190,25 @@ module.exports = {
   },
 
   // Prefix: >role add <member> Role Name / >role remove <member> Role Name
+  // The member can be a mention, an ID, or part of their username (a dropdown appears
+  // when several members match). For a name with spaces use quotes: >role add "John Smith" Moderator
   prefixCommands: {
-    async role(message, args) {
+    async role(message, args, rest) {
       const sub = String(args[0] || '').toLowerCase();
 
-      if (!['add', 'remove'].includes(sub) || args.length < 3) {
+      const { query, remainder: roleInput } = targets.splitTarget(rest.slice(sub.length));
+
+      if (!['add', 'remove'].includes(sub) || !query || !roleInput) {
         return msgReply(
           message,
           'Usage:\n' +
             '`>role add <member> Role Name`\n' +
             '`>role remove <member> Role Name`\n' +
-            'The member can be a mention, an ID, or the start of their username.\n' +
+            'The member can be a mention, an ID, or part of their username.\n' +
             'Example: `>role add habib Moderator`'
         );
       }
 
-      const roleInput = args.slice(2).join(' ');
       const role = findRole(message.guild, roleInput);
 
       if (!role) {
@@ -341,22 +222,11 @@ module.exports = {
         return msgReply(message, permission.reason);
       }
 
-      const matches = await findMembers(message.guild, args[1]);
+      return targets.withTarget(message, query, { partial: true }, async (target, ctx) => {
+        const result = await applyRole(sub, message.guild, message.member, target, role);
 
-      if (!matches.length) {
-        return msgReply(
-          message,
-          `Could not find a member matching **${args[1]}**. Try a mention, an ID, or the start of their username.`
-        );
-      }
-
-      if (matches.length === 1) {
-        const result = await applyRole(sub, message.guild, message.member, matches[0], role);
-
-        return msgReply(message, result.message);
-      }
-
-      return chooseMember(message, matches, sub, role);
+        return ctx.reply(result.message);
+      });
     },
   },
 };
