@@ -121,14 +121,14 @@ module.exports = {
   // ==========================================
   selfroles: {
     // Roles that can manage panels. Administrators and staffRoleIds always can.
-    managerRoleIds: [],
+    managerRoleIds: [1566066035227107462],
 
     // Roles that can never be put on a panel (staffRoleIds are always blocked too).
     // Roles with powerful permissions (Administrator, Manage Roles, Ban Members ...) are always blocked.
     blockedRoleIds: [],
 
     // Where panel changes are logged. Leave '' to turn it off.
-    logChannelId: '',
+    logChannelId: '1583460609104552118',
 
     // Seconds to wait after the last message before a sticky panel moves back to the bottom
     stickyDelaySeconds: 4,
@@ -317,7 +317,7 @@ Thank you for your understanding and cooperation.
     },
 
     // Roles that can use /ai besides staff. Administrators and staffRoleIds always can.
-    managerRoleIds: [],
+    managerRoleIds: [1566066035210067984],
 
     // What the AI knows about your server. The more specific this is, the better the answers.
     knowledge: {
