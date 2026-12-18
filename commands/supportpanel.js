@@ -191,9 +191,29 @@ function createTicket(key) {
       editPayload(notice(`Your ticket has been created: ${channel}`))
     );
 
-    // The AI answers in its own message under the panel. It runs in the background
-    // so the opener gets their ticket link straight away.
-    if (ai.isEnabled(key)) {
+    if (ai.isOptedOut(user.id)) {
+      // Opted out of the AI: mark the ticket and ping staff straight away instead.
+      // The panel stays the normal one and the transcript is still saved when it closes.
+      const fresh = loadTickets();
+
+      if (fresh[id]) {
+        fresh[id].aiOptOut = true;
+        saveTickets(fresh);
+      }
+
+      const pings = type.roleIds.map((roleId) => `<@&${roleId}>`).join(' ');
+
+      await channel.send(
+        payload(
+          notice(
+            `${pings ? `${pings} ` : ''}<@${user.id}> has opted out of AI responses and needs a staff member.`
+          ),
+          { allowedMentions: { roles: type.roleIds } }
+        )
+      );
+    } else if (ai.isEnabled(key)) {
+      // The AI answers in its own message under the panel. It runs in the background
+      // so the opener gets their ticket link straight away.
       ai.postResponse(channel, id).catch((error) =>
         console.error('[ai] Could not post the first response:', error)
       );
@@ -463,6 +483,12 @@ async function pSupportPanel(message) {
     )
   );
 
+  const optRow = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('ticket_ai_optout').setLabel('Opt Out of AI').setStyle(ButtonStyle.Danger),
+    new ButtonBuilder().setCustomId('ticket_ai_optin').setLabel('Opt Back In').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('ticket_disclaimers').setLabel('Disclaimers').setStyle(ButtonStyle.Secondary)
+  );
+
   await message.channel.send({
     components: [
       card({
@@ -470,12 +496,52 @@ async function pSupportPanel(message) {
         text: '# Support\n> Use the support tickets below to get help from our staff team!',
         rows: [row],
       }),
+      card({
+        text: config.tickets.optOutText || DEFAULT_OPT_OUT_TEXT,
+        rows: [optRow],
+        footer: false,
+      }),
     ],
     flags: V2,
   });
 
   return msgReply(message, 'Support panel sent.');
 }
+
+// ==========================================
+// AI OPT-OUT AND DISCLAIMERS (buttons on the support panel)
+// ==========================================
+
+const DEFAULT_OPT_OUT_TEXT =
+  '### AI Assistance\n' +
+  'Tickets get a first reply from an AI assistant. Prefer staff? Opt out below and staff will be pinged as soon as you open a ticket.';
+
+const DEFAULT_DISCLAIMER =
+  '# Ticket Disclaimers\n' +
+  'By opening a ticket you agree that:\n' +
+  '- Ticket events are logged and tickets can be looked up by staff.\n' +
+  '- Everything said in the ticket is saved as a transcript when it closes.\n' +
+  '- An AI assistant may give the first reply. It can be wrong and is not staff.\n' +
+  '- Spam pinging staff can lead to closure.';
+
+const optOut = (interaction) => {
+  ai.setOptOut(interaction.user.id, true);
+
+  return reply(
+    interaction,
+    'You have opted out of AI responses. Tickets you open will have a normal panel and staff will be pinged straight away. ' +
+      'Ticket logging and saved transcripts still apply. You can opt back in at any time.'
+  );
+};
+
+const optIn = (interaction) => {
+  ai.setOptOut(interaction.user.id, false);
+
+  return reply(interaction, 'You have opted back in. Tickets you open will get an AI first reply again.');
+};
+
+const disclaimers = (interaction) =>
+  reply(interaction, config.tickets.disclaimerText || DEFAULT_DISCLAIMER);
 
 // ==========================================
 // EXPORTS
@@ -486,6 +552,9 @@ const buttons = {
   ticket_unclaim: unclaim,
   ticket_close: closeButton,
   ticket_rename: renameButton,
+  ticket_ai_optout: optOut,
+  ticket_ai_optin: optIn,
+  ticket_disclaimers: disclaimers,
 };
 
 const modals = {
