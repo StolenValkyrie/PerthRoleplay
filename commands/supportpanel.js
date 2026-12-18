@@ -35,6 +35,8 @@ const {
   ctxFromMessage,
 } = require('../lib/tickets');
 
+const ai = require('../lib/ai');
+
 const cleanName = (s) =>
   s.toLowerCase().replace(/[^a-z0-9-_]/g, '').slice(0, 25) || 'ticket';
 
@@ -146,11 +148,9 @@ function createTicket(key) {
     const nowMs = Date.now();
     const now = Math.floor(nowMs / 1000);
 
-    const staffPings = type.roleIds.map((r) => `<@&${r}>`).join(' ');
-
+    // No ping line and no separators on the opened panel
     const text =
       `# ${type.label} Assistance\n` +
-      `<@${user.id}>${staffPings ? ` | ${staffPings}` : ''}\n\n` +
       `This is a ${type.label} assistance ticket. Staff will respond when available, and when appropriate. ` +
       'Spam pinging will lead to closure of your ticket. Staff are only to be pinged after 48 hours of no response.\n\n' +
       `Opened at: ${when(nowMs)}\n\n` +
@@ -162,10 +162,11 @@ function createTicket(key) {
           top: config.banners.ticket,
           text,
           rows: [ticketButtons()],
+          separators: false,
         }),
       ],
       flags: V2,
-      allowedMentions: { users: [user.id], roles: type.roleIds },
+      allowedMentions: { parse: [] },
     });
 
     tickets[id] = {
@@ -186,9 +187,19 @@ function createTicket(key) {
 
     saveTickets(tickets);
 
-    return interaction.editReply(
+    const created = await interaction.editReply(
       editPayload(notice(`Your ticket has been created: ${channel}`))
     );
+
+    // The AI answers in its own message under the panel. It runs in the background
+    // so the opener gets their ticket link straight away.
+    if (ai.isEnabled(key)) {
+      ai.postResponse(channel, id).catch((error) =>
+        console.error('[ai] Could not post the first response:', error)
+      );
+    }
+
+    return created;
   };
 }
 

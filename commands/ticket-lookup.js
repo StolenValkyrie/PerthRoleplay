@@ -6,6 +6,7 @@ const {
   loadTickets,
   canLookup,
   typeLabel,
+  aiStatus,
   loadTranscript,
   transcriptText,
   transcriptHtml,
@@ -39,6 +40,8 @@ function formatTicket(ticket) {
   const openedAt = ticket.openedAt ? `<t:${ticket.openedAt}:F>` : 'Unknown';
   const closedAt = ticket.closedAt ? `<t:${ticket.closedAt}:F>` : 'Not closed';
 
+  const ai = aiStatus(ticket);
+
   return [
     `# Ticket Lookup: ${ticket.id}`,
     '',
@@ -52,10 +55,16 @@ function formatTicket(ticket) {
     `**Closed By:** ${ticket.closedBy ? `<@${ticket.closedBy}>` : 'N/A'}`,
     `**Closed At:** ${closedAt}`,
     `**Close Reason:** ${ticket.closeReason || 'N/A'}`,
+    ai ? `**AI Assistant:** ${ai}` : null,
+    ticket.aiResolved && ticket.aiConfirmedBy
+      ? `**AI Resolution Confirmed By:** <@${ticket.aiConfirmedBy}>`
+      : null,
     `**Transcript Saved:** ${ticket.transcriptSaved ? 'Yes' : 'No'}`,
     '',
     `**Opening Reason:** ${ticket.reason || 'Not provided'}`,
-  ].join('\n');
+  ]
+    .filter((line) => line !== null)
+    .join('\n');
 }
 
 // ==========================================

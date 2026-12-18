@@ -27,6 +27,8 @@ module.exports = {
     giveaway: 'https://cdn.phototourl.com/member/2026-12-17-dd6abfa7-8f07-4cca-96ed-f51ec8763730.png',
     // Paste your server updates banner link here
     updates: 'https://cdn.phototourl.com/member/2026-12-17-86163303-71a6-4850-bf27-006df59f20fe.png',
+    // Paste your self roles banner link here (leave '' for no banner)
+    selfroles: '',
   },
 
   // Roles that count as staff for /promote, /infract, /session and partnership decisions. Administrators always count.
@@ -96,19 +98,40 @@ module.exports = {
   serverUpdates: {
     // Channel every update is posted in, no matter where the command is run.
     // Leave '' to post in the channel the command was used in.
-    channelId: '',
+    channelId: '1566066036317618266',
 
     // Role pinged (in its own container above the update) when staff set ping to true. Leave '' to disable pings.
-    pingRoleId: '',
+    pingRoleId: '1566066035138756628',
 
     // true colors the side bar of each update by its type (Server Update, Event, Maintenance ...)
-    accentColors: true,
+    accentColors: false,
 
     // Where posted, edited and deleted updates are logged
-    logChannelId: '',
+    logChannelId: '1583445421806846014',
 
     // Roles that can use /server-updates. Administrators and staffRoleIds always can.
     managerRoleIds: [],
+  },
+
+  // ==========================================
+  // SELF ROLES
+  // Panels of buttons that give or remove a role. Create and edit them with /selfroles or >selfrole.
+  // Slash:  /selfroles create | add | remove | title | text | mode | sticky | channel | post | delete | list
+  // Prefix: >selfrole create <id> <title>, >selfrole add <id> <@role> [emoji] [label], >selfrole post <id> ...
+  // ==========================================
+  selfroles: {
+    // Roles that can manage panels. Administrators and staffRoleIds always can.
+    managerRoleIds: [],
+
+    // Roles that can never be put on a panel (staffRoleIds are always blocked too).
+    // Roles with powerful permissions (Administrator, Manage Roles, Ban Members ...) are always blocked.
+    blockedRoleIds: [],
+
+    // Where panel changes are logged. Leave '' to turn it off.
+    logChannelId: '',
+
+    // Seconds to wait after the last message before a sticky panel moves back to the bottom
+    stickyDelaySeconds: 4,
   },
 
   // ==========================================
@@ -149,7 +172,8 @@ module.exports = {
   // LOGGING
   // Replace each placeholder with the ID of that log channel. A log type whose value is
   // still a placeholder (not a real channel ID) is simply skipped.
-  // Ticket logs use tickets.logChannelId and verification logs use verify.logChannelId.
+  // Ticket logs use tickets.logChannelId, verification logs use verify.logChannelId
+  // and AI logs use ai.logChannelId.
   // ==========================================
   logs: {
     // true puts the footer image on every log message
@@ -207,12 +231,116 @@ module.exports = {
     // Channel where closed-ticket logs are posted
     logChannelId: '1566066040755196020',
 
+    // Text of the AI opt-out container under the support panel (supports markdown)
+    optOutText:
+      '### AI Assistance\n' +
+      'Tickets get a first reply from an AI assistant. If you would rather talk to staff straight away, ' +
+      'opt out below and staff will be pinged as soon as you open a ticket.',
+
+    // Shown privately when someone presses Disclaimers on the support panel (supports markdown)
+    disclaimerText:
+      '# Ticket Disclaimers\n' +
+      'By opening a ticket you agree to the following:\n\n' +
+      '**Ticket logging** - Opening, claiming and closing a ticket are logged, and staff can look a ticket up by its ID.\n\n' +
+      '**Saved transcripts** - Everything said in your ticket is saved as a transcript when it closes. ' +
+      'Staff can review it, and it may be used for staff training or at our discretion.\n\n' +
+      '**AI assistant** - Most tickets get an AI first reply. It can be wrong and it is not staff. ' +
+      'You can opt out with the **Opt Out of AI** button on the support panel. Logging and transcripts still apply if you opt out.\n\n' +
+      '**Spam pinging** - Spam pinging staff can lead to your ticket being closed.\n\n' +
+      'If you do not agree, do not open a ticket.',
+
     // Which roles can see and manage each type of ticket.
     types: {
       general:         { label: 'General',          roleIds: ['1566066035189354590'] },
       highrank:        { label: 'High Rankings',    roleIds: ['1566066035218448454'] },
       directives:      { label: 'Directives',       roleIds: ['1566066035235360925'] },
       internalaffairs: { label: 'Internal Affairs', roleIds: ['1566066035180961842'] },
+    },
+  },
+
+  // ==========================================
+  // TICKET AI
+  // Posts one AI answer (in its own message under the ticket panel) when a ticket opens.
+  // Uses Groq. Needs GROQ_API_KEY in your .env file (or your host's environment variables).
+  // Buttons under the answer: Escalate, Information, Disclaimer, This Solved It.
+  // Staff can change the on/off switches live with /ai or >ai, and add notes with /ai note add.
+  // ==========================================
+  ai: {
+    // Master switch (/ai power overrides this without editing the file)
+    enabled: true,
+
+    // Model used for answers
+    // Groq model ID. Others you can try: 'llama-3.1-8b-instant' (faster, weaker), 'openai/gpt-oss-120b'
+    model: 'llama-3.3-70b-versatile',
+
+    // Longest answer the AI can write (tokens) and the hard cut-off for the posted text (characters)
+    maxTokens: 700,
+    maxChars: 1800,
+
+    // Give up on a request after this many seconds
+    timeoutSeconds: 30,
+
+    // Where AI actions are logged: responses posted or failed, escalations, tickets resolved by the AI,
+    // and every /ai settings change. Leave '' to turn the AI log off.
+    logChannelId: '1583444444063998023',
+
+    // Text shown (privately) when someone presses the Information and Disclaimer buttons.
+    // Leave '' to use the built-in text. Supports markdown.
+    infoText: 'This AI assistant is powered by Meta\'s Llama 3.3 model, run through Groq. It can answer questions about the server, the game and the rules, but it is not perfect and may give incorrect answers. If you are unsure about an answer, please ask a staff member.',
+    disclaimerText: `# **PERTH ROLEPLAY 2026 | AI TICKET DISCLAIMER**
+
+This AI assistant is powered by **Meta's Llama 3.3 model, run through Groq**, and is operated by Perth Roleplay. The code, systems, and resources associated with this bot are developed and owned by **Perth Roleplay Development**. All associated code and resources are copyrighted.
+
+Please be aware that this AI assistant is not perfect and may provide inaccurate, incomplete, or incorrect information. If you are unsure about any response, please seek clarification from a staff member.
+
+The AI serves as a first-response system, providing preliminary assistance before staff are notified or become involved. This allows you to receive assistance as quickly as possible while awaiting staff intervention.
+
+All messages, interactions, and information shared within this ticket may be recorded and retained. Your messages may be used for staff training, AI improvements, knowledge development, system enhancement, or any other purposes at the discretion of Perth Roleplay. Your messages may also contribute to improving the AI's knowledge and understanding.
+
+### **CONSENT & OPT-OUT**
+
+By opening or continuing within this ticket, you acknowledge and accept the disclaimers outlined above. If you do not consent to AI-assisted processing or the use of your messages, please close the ticket or opt out.
+
+If you require assistance without the involvement of the AI assistant, please personally contact a **Director of Perth Roleplay**.
+
+Thank you for your understanding and cooperation.
+
+**— PERTH ROLEPLAY MANAGEMENT**
+**Perth Roleplay Development**`,
+
+    // Which ticket types get an AI answer (/ai type overrides this). Sensitive types start off.
+    types: {
+      general: true,
+      highrank: false,
+      directives: true,
+      internalaffairs: false,
+    },
+
+    // Roles that can use /ai besides staff. Administrators and staffRoleIds always can.
+    managerRoleIds: [],
+
+    // What the AI knows about your server. The more specific this is, the better the answers.
+    knowledge: {
+      serverName: 'Perth Roleplay',
+
+      // A few sentences about the server, the game and the community
+      about: 'A Roblox roleplay community. The game is in pre-release and waiting for its official release.',
+
+      // true also gives the AI your dashboard rules, game rules and server info above
+      useDashboardInfo: true,
+
+      // Extra facts, one per line. Examples:
+      // 'Staff applications open on the first of every month.',
+      // 'Appeals are handled in a General ticket.',
+      notes: [],
+
+      // Guidance for each ticket type
+      typeGuidance: {
+        general: 'General questions about the server, the game, the rules and the community.',
+        highrank: 'Sensitive matters for senior staff. Stay brief and let staff handle it.',
+        directives: 'Questions about directives and official instructions. Do not interpret them, point to staff.',
+        internalaffairs: 'Reports about staff conduct. Never judge or decide anything, just acknowledge the report.',
+      },
     },
   },
 };

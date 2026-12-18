@@ -168,7 +168,7 @@ client.once(Events.ClientReady, async (c) => {
   // Start statuses immediately, independently of member fetching.
   updateBotStatus();
   setInterval(updateBotStatus, STATUS_INTERVAL);
-
+  
   try {
     await registerCommands();
   } catch (error) {
