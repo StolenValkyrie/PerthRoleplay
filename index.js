@@ -160,6 +160,10 @@ for (const file of fs.readdirSync(commandsPath).filter((f) => f.endsWith('.js'))
   }
 }
 
+console.log(
+  `[commands] Loaded ${client.commands.size} slash command(s): ${[...client.commands.keys()].join(', ') || 'none'}`
+);
+
 // ==========================================
 // REGISTER SLASH COMMANDS
 // ==========================================
