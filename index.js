@@ -1,279 +1,162 @@
-require('dotenv').config();
-const fs = require('node:fs');
-const path = require('node:path');
+const { SlashCommandBuilder } = require('discord.js');
 
-const {
-  Client,
-  Collection,
-  Events,
-  GatewayIntentBits,
-  Partials,
-  REST,
-  Routes,
-  ActivityType,
-} = require('discord.js');
-
-const config = require('./config');
-const { notice, payload } = require('./lib/helpers');
-const logging = require('./lib/logging');
-const security = require('./lib/security');
-
-const { BOT_TOKEN, CLIENT_ID, GUILD_ID } = process.env;
-
-if (!BOT_TOKEN || !CLIENT_ID || !GUILD_ID) {
-  console.error('Missing BOT_TOKEN, CLIENT_ID or GUILD_ID in environment variables.');
-  process.exit(1);
-}
+const P = require('./core');
 
 // ==========================================
-// INTENTS
+// /partnership-submit  (members)
+// Only the server link and the ad are required. The server name and member count
+// are read from the invite, so members do not have to type them.
 // ==========================================
 
-// Privileged intents: turn on BOTH of these in the Discord Developer Portal
-// (Bot > Privileged Gateway Intents) or the bot will not log in or read prefix commands:
-//   - Server Members Intent  (member logs, role changes)
-//   - Message Content Intent (prefix commands, message logs)
-const client = new Client({
-  intents: [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMembers,
-    GatewayIntentBits.GuildModeration,
-    GatewayIntentBits.GuildExpressions,
-    GatewayIntentBits.GuildInvites,
-    GatewayIntentBits.GuildVoiceStates,
-    GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.MessageContent,
-  ],
-  // Lets the bot log edits and deletes of messages it has not cached
-  partials: [Partials.Message, Partials.Channel, Partials.GuildMember, Partials.User],
-});
+const submit = {
+  data: new SlashCommandBuilder()
+    .setName('partnership-submit')
+    .setDescription('Submit your server for a partnership')
+    .setDMPermission(false)
+    .addStringOption((o) =>
+      o
+        .setName('server_link')
+        .setDescription('A permanent invite link to your server')
+        .setRequired(true)
+        .setMaxLength(200)
+    )
+    .addStringOption((o) =>
+      o
+        .setName('ad')
+        .setDescription('Your server ad (type \\n for a new line)')
+        .setRequired(true)
+        .setMaxLength(2000)
+    )
+    .addStringOption((o) =>
+      o
+        .setName('reps')
+        .setDescription('Your representatives, @mention them (leave empty if it is just you)')
+        .setMaxLength(500)
+    )
+    .addIntegerOption((o) =>
+      o
+        .setName('reps_required')
+        .setDescription('How many representatives of ours you need in your server')
+        .setMinValue(0)
+        .setMaxValue(10)
+    )
+    .addStringOption((o) =>
+      o
+        .setName('pings')
+        .setDescription(
+          `Ping when posted (you need ${P.pingRules().here} more members than us for @here, ${P.pingRules().everyone} for @everyone)`
+        )
+        .addChoices(
+          { name: 'No pings', value: 'none' },
+          { name: '@here', value: 'here' },
+          { name: '@everyone', value: 'everyone' }
+        )
+    )
+    .addStringOption((o) =>
+      o.setName('notes').setDescription('Anything staff should know').setMaxLength(1000)
+    ),
+
+  async execute(interaction) {
+    P.startTimer(interaction.client);
+    return P.submit(interaction);
+  },
+
+  // Call this from your ready event if you can: require('./commands/partnership').onReady(client)
+  // so submissions that run out of time while the bot was offline are handled right away.
+  onReady: P.startTimer,
+
+  // All the partnership buttons live here
+  buttons: {
+    partner_posted: P.onPosted, // "I Posted Our Ad" (in the DM and the ticket)
+    partner_accept: (interaction) => P.decide(interaction, true),
+    partner_deny: (interaction) => P.decide(interaction, false),
+    partner_close: P.onClose,
+    partner_link: P.onLinkButton,
+  },
+};
 
 // ==========================================
-// COLLECTIONS
+// /partnership-ticket  (members, optional)
 // ==========================================
 
-client.commands = new Collection();       // slash commands
-client.prefixCommands = new Collection(); // prefix commands (>name)
-client.buttons = new Collection();
-client.modals = new Collection();
-client.selects = new Collection();
+const ticket = {
+  data: new SlashCommandBuilder()
+    .setName('partnership-ticket')
+    .setDescription('Open a private ticket to talk to staff about partnerships')
+    .setDMPermission(false),
+
+  async execute(interaction) {
+    P.startTimer(interaction.client);
+    return P.openDiscussionTicket(interaction);
+  },
+};
 
 // ==========================================
-// BOT STATUS ROTATION
+// /partnership-staff  (staff: list, deny, remove, blacklist)
 // ==========================================
 
-const STATUS_INTERVAL = 10 * 1000;
+const staff = {
+  data: new SlashCommandBuilder()
+    .setName('partnership-staff')
+    .setDescription('Manage partnerships (staff only)')
+    .setDMPermission(false)
+    .addSubcommand((s) =>
+      s
+        .setName('list')
+        .setDescription('See active partnerships and submissions waiting for review')
+        .addIntegerOption((o) => o.setName('case').setDescription('Show one submission in detail').setMinValue(1))
+    )
+    .addSubcommand((s) =>
+      s
+        .setName('deny')
+        .setDescription('Deny a pending submission and tell the sender why')
+        .addIntegerOption((o) => o.setName('case').setDescription('The submission number, e.g. 12').setRequired(true).setMinValue(1))
+        .addStringOption((o) => o.setName('reason').setDescription('Why (the sender is DMed this)').setRequired(true).setMaxLength(500))
+    )
+    .addSubcommand((s) =>
+      s
+        .setName('remove')
+        .setDescription('Remove an active partnership and tell the sender why')
+        .addIntegerOption((o) => o.setName('case').setDescription('The partnership number (see list)').setRequired(true).setMinValue(1))
+        .addStringOption((o) => o.setName('reason').setDescription('Why (the sender is DMed this)').setRequired(true).setMaxLength(500))
+    )
+    .addSubcommandGroup((g) =>
+      g
+        .setName('blacklist')
+        .setDescription('Block users or servers from partnerships')
+        .addSubcommand((s) =>
+          s
+            .setName('user-add')
+            .setDescription('Blacklist a user')
+            .addUserOption((o) => o.setName('user').setDescription('The user').setRequired(true))
+            .addStringOption((o) => o.setName('reason').setDescription('Why').setRequired(true).setMaxLength(300))
+        )
+        .addSubcommand((s) =>
+          s
+            .setName('user-remove')
+            .setDescription('Remove a user from the blacklist')
+            .addUserOption((o) => o.setName('user').setDescription('The user').setRequired(true))
+        )
+        .addSubcommand((s) =>
+          s
+            .setName('server-add')
+            .setDescription('Blacklist a server')
+            .addStringOption((o) => o.setName('server_id').setDescription('The server ID').setRequired(true))
+            .addStringOption((o) => o.setName('reason').setDescription('Why').setRequired(true).setMaxLength(300))
+        )
+        .addSubcommand((s) =>
+          s
+            .setName('server-remove')
+            .setDescription('Remove a server from the blacklist')
+            .addStringOption((o) => o.setName('server_id').setDescription('The server ID').setRequired(true))
+        )
+        .addSubcommand((s) => s.setName('list').setDescription('See everything on the blacklist'))
+    ),
 
-let statusIndex = 0;
+  async execute(interaction) {
+    P.startTimer(interaction.client);
+    return P.staffCommand(interaction);
+  },
+};
 
-function updateBotStatus() {
-  try {
-    const guild = client.guilds.cache.get(GUILD_ID);
-
-    const totalMembers = guild?.memberCount ?? 0;
-
-    const statuses = [
-      {
-        name: `${totalMembers} Members`,
-        type: ActivityType.Watching,
-      },
-      {
-        name: 'Perth Roleplay',
-        type: ActivityType.Watching,
-      },
-    ];
-
-    const currentStatus = statuses[statusIndex];
-
-    client.user.setActivity(currentStatus.name, {
-      type: currentStatus.type,
-    });
-
-    console.log(`[status] Updated: ${currentStatus.name}`);
-
-    statusIndex = (statusIndex + 1) % statuses.length;
-  } catch (error) {
-    console.error('[status] Failed:', error);
-  }
-}
-
-// ==========================================
-// LOAD COMMANDS
-// ==========================================
-
-// A command file can export:
-//   data + execute     -> a slash command
-//   prefixCommands     -> { name: async (message, args, rest) => {} } prefix commands
-//   buttons / modals / selects / ready
-const commandsPath = path.join(__dirname, 'commands');
-const loaded = [];
-
-for (const file of fs.readdirSync(commandsPath).filter((f) => f.endsWith('.js'))) {
-  const command = require(path.join(commandsPath, file));
-
-  const hasSlash = 'data' in command && 'execute' in command;
-  const prefixes = Object.entries(command.prefixCommands ?? {});
-
-  if (!hasSlash && !prefixes.length) {
-    console.warn(`[WARN] ${file} has no slash command ("data" + "execute") or "prefixCommands".`);
-    continue;
-  }
-
-  if (hasSlash) {
-    client.commands.set(command.data.name, command);
-  }
-
-  for (const [name, handler] of prefixes) {
-    client.prefixCommands.set(name.toLowerCase(), handler);
-  }
-
-  for (const [id, handler] of Object.entries(command.buttons ?? {})) {
-    client.buttons.set(id, handler);
-  }
-
-  for (const [id, handler] of Object.entries(command.modals ?? {})) {
-    client.modals.set(id, handler);
-  }
-
-  for (const [id, handler] of Object.entries(command.selects ?? {})) {
-    client.selects.set(id, handler);
-  }
-
-  loaded.push({ file, command });
-}
-
-// ==========================================
-// REGISTER SLASH COMMANDS
-// ==========================================
-
-async function registerCommands() {
-  const rest = new REST().setToken(BOT_TOKEN);
-  const body = client.commands.map((command) => command.data.toJSON());
-
-  await rest.put(
-    Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
-    { body }
-  );
-
-  console.log(`Registered ${body.length} command(s) to guild ${GUILD_ID}.`);
-}
-
-// ==========================================
-// BOT READY
-// ==========================================
-
-client.once(Events.ClientReady, async (c) => {
-  console.log(`Logged in as ${c.user.tag}`);
-
-  // Start statuses immediately, independently of member fetching.
-  updateBotStatus();
-  setInterval(updateBotStatus, STATUS_INTERVAL);
-  
-  try {
-    await registerCommands();
-  } catch (error) {
-    console.error('Failed to register commands:', error);
-  }
-
-  for (const { file, command } of loaded) {
-    try {
-      await command.ready?.(c);
-    } catch (error) {
-      console.error(`ready() failed for ${file}:`, error);
-    }
-  }
-});
-
-// ==========================================
-// INTERACTION HANDLING
-// ==========================================
-
-async function run(interaction, handler) {
-  try {
-    await handler(interaction);
-  } catch (error) {
-    console.error(error);
-
-    const alreadyReplied = interaction.replied || interaction.deferred;
-
-    // The first reply gets the footer, follow-ups do not.
-    const msg = payload(
-      notice('Something went wrong. Please try again.', { footer: !alreadyReplied }),
-      { ephemeral: true }
-    );
-
-    if (alreadyReplied) {
-      await interaction.followUp(msg).catch(() => {});
-    } else {
-      await interaction.reply(msg).catch(() => {});
-    }
-  }
-}
-
-const findHandler = (map, customId) =>
-  map.get(customId) ?? map.get(customId.split(':')[0]);
-
-client.on(Events.InteractionCreate, async (interaction) => {
-  let handler;
-
-  if (interaction.isChatInputCommand()) {
-    handler = client.commands.get(interaction.commandName)?.execute;
-    logging.logSlashCommand(interaction);
-  } else if (interaction.isButton()) {
-    handler = findHandler(client.buttons, interaction.customId);
-  } else if (interaction.isStringSelectMenu()) {
-    handler = findHandler(client.selects, interaction.customId);
-  } else if (interaction.isModalSubmit()) {
-    handler = findHandler(client.modals, interaction.customId);
-  }
-
-  if (handler) {
-    await run(interaction, handler);
-  }
-});
-
-// ==========================================
-// PREFIX COMMAND HANDLING
-// ==========================================
-
-client.on(Events.MessageCreate, async (message) => {
-  if (message.author.bot || !message.guild) return;
-  if (!message.content.startsWith(config.prefix)) return;
-
-  const raw = message.content.slice(config.prefix.length).trim();
-  if (!raw) return;
-
-  const name = raw.split(/\s+/)[0].toLowerCase();
-  const handler = client.prefixCommands.get(name);
-
-  if (!handler) return;
-
-  logging.logPrefixCommand(message, name, raw.slice(name.length).trim());
-
-  // rest keeps the original spacing and line breaks, args is rest split on spaces
-  const rest = raw.slice(name.length).trim();
-  const args = rest ? rest.split(/\s+/) : [];
-
-  try {
-    await handler(message, args, rest);
-  } catch (error) {
-    console.error(`[prefix] ${name} failed:`, error);
-
-    await message
-      .reply(payload(notice('Something went wrong. Please try again.')))
-      .catch(() => {});
-  }
-});
-
-// ==========================================
-// LOGGING AND SECURITY CHANNEL
-// ==========================================
-
-logging.register(client);
-security.register(client);
-
-// ==========================================
-// LOGIN
-// ==========================================
-
-client.login(BOT_TOKEN);
+module.exports = { submit, ticket, staff };
