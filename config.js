@@ -61,6 +61,8 @@ module.exports = {
     postChannelId: '1566066037269602457',
     // Role pinged on every new submission (High Rankings). Members with this role can also accept or deny.
     approvalPingRoleId: '1566066035218448454',
+    // Partner role
+    partnerRoleId: '1566066035159859309',
   },
 
   // ==========================================
