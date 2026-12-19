@@ -7,7 +7,7 @@ const {
   PermissionFlagsBits,
 } = require('discord.js');
 
-const config = require('../../config');
+const config = require('./lib/config');
 const { SEP, V2, build, isStaff, loadStore, saveStore, reply } = require('../helpers');
 
 const EPH = MessageFlags.Ephemeral;
