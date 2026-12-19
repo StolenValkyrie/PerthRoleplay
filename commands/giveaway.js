@@ -607,6 +607,21 @@ async function handle(ctx) {
     data[g.id] = g;
     save();
 
+    // FIX: the Enter button was built before the message existed, so it carried the ID "null"
+    // and every click said the giveaway had ended. Now that the real message ID is known,
+    // rebuild the message so the button points at the right giveaway.
+    try {
+      await sent.edit({ components: activeComponents(g), allowedMentions: { parse: [] } });
+    } catch (error) {
+      console.error('[giveaway] Could not finish setting up the giveaway message:', error);
+
+      delete data[g.id];
+      save();
+      await sent.delete().catch(() => {});
+
+      return respond('I posted the giveaway but could not finish setting it up, so I removed it. Please try again.');
+    }
+
     await log(
       client,
       `# Giveaway Started\n` +
