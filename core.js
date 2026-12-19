@@ -8,7 +8,7 @@ const {
 } = require('discord.js');
 
 const config = require('./config');
-const { SEP, V2, build, isStaff, loadStore, saveStore, reply } = require('./helpers');
+const { SEP, V2, build, isStaff, loadStore, saveStore, reply } = require('./lib/helpers');
 
 const EPH = MessageFlags.Ephemeral;
 const HOUR = 60 * 60 * 1000;
