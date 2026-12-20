@@ -10,6 +10,7 @@ const {
   MediaGalleryItemBuilder,
   MessageFlags,
   PermissionFlagsBits,
+  SectionBuilder,
   SlashCommandBuilder,
   TextDisplayBuilder,
 } = require('discord.js');
@@ -434,8 +435,9 @@ async function onEnter(interaction) {
     return reply(interaction, 'This giveaway has ended.');
   }
 
+  // Already in? Offer to leave instead of just saying no
   if (g.entries.includes(interaction.user.id)) {
-    return reply(interaction, 'You have already entered this giveaway.');
+    return interaction.reply(leavePrompt(g));
   }
 
   const member = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
@@ -461,6 +463,55 @@ async function onEnter(interaction) {
   save();
 
   return interaction.update({ components: activeComponents(g), allowedMentions: { parse: [] } });
+}
+
+// Small private message with no banner or footer
+const plainContainer = (text) =>
+  new ContainerBuilder().addTextDisplayComponents(new TextDisplayBuilder().setContent(text));
+
+// "Do you want to leave?" with the Leave button as the accessory of a section
+function leavePrompt(g) {
+  const container = new ContainerBuilder().addSectionComponents(
+    new SectionBuilder()
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(`You are already entered in **${g.prize}**.\nDo you want to leave?`)
+      )
+      .setButtonAccessory(
+        new ButtonBuilder()
+          .setCustomId(`giveaway_leave:${g.id}`)
+          .setLabel('Leave')
+          .setStyle(ButtonStyle.Danger)
+      )
+  );
+
+  return { components: [container], flags: V2 | MessageFlags.Ephemeral, allowedMentions: { parse: [] } };
+}
+
+async function onLeave(interaction) {
+  startTimer(interaction.client);
+
+  const g = load()[interaction.customId.split(':')[1]];
+  const uid = interaction.user.id;
+  const update = (text) =>
+    interaction.update({ components: [plainContainer(text)], allowedMentions: { parse: [] } });
+
+  if (!g || g.status !== 'active' || g.endsAt <= Date.now()) {
+    return update('This giveaway has ended, so there is nothing to leave.');
+  }
+
+  if (!g.entries.includes(uid)) {
+    return update('You are not entered in this giveaway.');
+  }
+
+  g.entries = g.entries.filter((id) => id !== uid);
+  if (g.weights) delete g.weights[uid];
+  save();
+
+  await update(`You left **${g.prize}**. Press Enter on the giveaway if you change your mind.`);
+
+  // Refresh the entry count on the giveaway message
+  const { message } = await getMessage(interaction.client, g);
+  await message?.edit({ components: activeComponents(g), allowedMentions: { parse: [] } }).catch(() => {});
 }
 
 async function onClaim(interaction) {
@@ -1034,6 +1085,7 @@ module.exports = {
 
   buttons: {
     giveaway_enter: onEnter,
+    giveaway_leave: onLeave,
     giveaway_claim: onClaim,
   },
 };
