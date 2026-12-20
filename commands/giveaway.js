@@ -223,7 +223,7 @@ function activeView(g) {
   return box(lines.join('\n'), new ActionRowBuilder().addComponents(button));
 }
 
-// The extra container above the giveaway that pings the giveaway role
+// The extra container below the giveaway that pings the giveaway role
 function pingView() {
   if (!cfg.pingRoleId) return null;
 
@@ -232,9 +232,14 @@ function pingView() {
   );
 }
 
+// Use this on every edit of the giveaway message. Editing with "no mentions allowed" made the
+// role mention stop showing after the first entry. Allowing the same role again keeps it showing,
+// and Discord does not ping a second time for a mention that was already in the message.
+const pingMentions = () => (cfg.pingRoleId ? { roles: [cfg.pingRoleId] } : { parse: [] });
+
 function activeComponents(g) {
   const ping = pingView();
-  return ping ? [ping, activeView(g)] : [activeView(g)];
+  return ping ? [activeView(g), ping] : [activeView(g)];
 }
 
 function endedView(g) {
@@ -462,7 +467,7 @@ async function onEnter(interaction) {
 
   save();
 
-  return interaction.update({ components: activeComponents(g), allowedMentions: { parse: [] } });
+  return interaction.update({ components: activeComponents(g), allowedMentions: pingMentions() });
 }
 
 // Small private message with no banner or footer
@@ -511,7 +516,7 @@ async function onLeave(interaction) {
 
   // Refresh the entry count on the giveaway message
   const { message } = await getMessage(interaction.client, g);
-  await message?.edit({ components: activeComponents(g), allowedMentions: { parse: [] } }).catch(() => {});
+  await message?.edit({ components: activeComponents(g), allowedMentions: pingMentions() }).catch(() => {});
 }
 
 async function onClaim(interaction) {
@@ -662,7 +667,7 @@ async function handle(ctx) {
     // and every click said the giveaway had ended. Now that the real message ID is known,
     // rebuild the message so the button points at the right giveaway.
     try {
-      await sent.edit({ components: activeComponents(g), allowedMentions: { parse: [] } });
+      await sent.edit({ components: activeComponents(g), allowedMentions: pingMentions() });
     } catch (error) {
       console.error('[giveaway] Could not finish setting up the giveaway message:', error);
 
