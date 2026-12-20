@@ -63,6 +63,8 @@ module.exports = {
     approvalPingRoleId: '1566066035218448454',
     // Partner role
     partnerRoleId: '1566066035159859309',
+    // DocksYS lookup URL used by the partnership system. Paste the lookup link from your Dock dashboard/docs here.
+    docksysLookupUrl: '',
   },
 
   // ==========================================
@@ -123,7 +125,7 @@ module.exports = {
   // ==========================================
   selfroles: {
     // Roles that can manage panels. Administrators and staffRoleIds always can.
-    managerRoleIds: [1566066035227107462],
+    managerRoleIds: ['1566066035227107462'],
 
     // Roles that can never be put on a panel (staffRoleIds are always blocked too).
     // Roles with powerful permissions (Administrator, Manage Roles, Ban Members ...) are always blocked.
@@ -319,7 +321,7 @@ Thank you for your understanding and cooperation.
     },
 
     // Roles that can use /ai besides staff. Administrators and staffRoleIds always can.
-    managerRoleIds: [1566066035210067984],
+    managerRoleIds: ['1566066035210067984'],
 
     // What the AI knows about your server. The more specific this is, the better the answers.
     knowledge: {
