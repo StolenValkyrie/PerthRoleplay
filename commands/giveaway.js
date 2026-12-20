@@ -220,7 +220,15 @@ function activeView(g) {
 
   if (cfg.buttonEmoji) button.setEmoji(cfg.buttonEmoji);
 
-  return box(lines.join('\n'), new ActionRowBuilder().addComponents(button));
+  return box(lines.join('\n'), new ActionRowBuilder().addComponents(button, entrantsButton(g)));
+}
+
+// "View Entrants" button, shown on the running giveaway and on the ended one
+function entrantsButton(g) {
+  return new ButtonBuilder()
+    .setCustomId(`giveaway_entrants:${g.id}`)
+    .setLabel('View Entrants')
+    .setStyle(ButtonStyle.Secondary);
 }
 
 // The extra container below the giveaway that pings the giveaway role
@@ -260,7 +268,8 @@ function endedView(g) {
       .setCustomId('giveaway_closed')
       .setLabel(cancelled ? 'Cancelled' : 'Giveaway Ended')
       .setStyle(ButtonStyle.Secondary)
-      .setDisabled(true)
+      .setDisabled(true),
+    entrantsButton(g)
   );
 
   return box(text, row);
@@ -517,6 +526,71 @@ async function onLeave(interaction) {
   // Refresh the entry count on the giveaway message
   const { message } = await getMessage(interaction.client, g);
   await message?.edit({ components: activeComponents(g), allowedMentions: pingMentions() }).catch(() => {});
+}
+
+// ----- View Entrants -----
+
+const ENTRANTS_PER_PAGE = 20;
+
+function entrantsView(g, page) {
+  const total = g.entries.length;
+  const pages = Math.max(1, Math.ceil(total / ENTRANTS_PER_PAGE));
+  const p = Math.min(Math.max(page, 0), pages - 1);
+  const start = p * ENTRANTS_PER_PAGE;
+
+  const lines = g.entries.slice(start, start + ENTRANTS_PER_PAGE).map((id, i) => {
+    const weight = g.weights?.[id] ?? 1;
+    return `${start + i + 1}. <@${id}>${weight > 1 ? ` (${weight} entries)` : ''}`;
+  });
+
+  const tickets = g.entries.reduce((sum, id) => sum + (g.weights?.[id] ?? 1), 0);
+
+  const text =
+    `# Entrants: ${g.prize}\n` +
+    `**Entrants:** ${total}${tickets > total ? ` • **Total entries:** ${tickets}` : ''}\n\n` +
+    (lines.length ? lines.join('\n') : 'Nobody has entered yet.') +
+    (pages > 1 ? `\n\n-# Page ${p + 1} of ${pages}` : '');
+
+  const container = plainContainer(text);
+
+  if (pages > 1) {
+    container.addActionRowComponents(
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`giveaway_entrants:${g.id}:${p - 1}`)
+          .setLabel('Previous')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(p === 0),
+        new ButtonBuilder()
+          .setCustomId(`giveaway_entrants:${g.id}:${p + 1}`)
+          .setLabel('Next')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(p >= pages - 1)
+      )
+    );
+  }
+
+  return container;
+}
+
+async function onEntrants(interaction) {
+  const [, id, pageText] = interaction.customId.split(':');
+  const g = load()[id];
+
+  if (!g) return reply(interaction, 'I could not find that giveaway.');
+
+  const view = entrantsView(g, Number(pageText) || 0);
+
+  // First press opens a private list; Previous / Next change that same private list
+  if (pageText === undefined) {
+    return interaction.reply({
+      components: [view],
+      flags: V2 | MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+  }
+
+  return interaction.update({ components: [view], allowedMentions: { parse: [] } });
 }
 
 async function onClaim(interaction) {
@@ -1091,6 +1165,7 @@ module.exports = {
   buttons: {
     giveaway_enter: onEnter,
     giveaway_leave: onLeave,
+    giveaway_entrants: onEntrants,
     giveaway_claim: onClaim,
   },
 };
