@@ -61,13 +61,14 @@ const submit = {
     return P.submit(interaction);
   },
 
-  // Runs when the bot is ready, so submissions that ran out of time while the bot
+  // Runs when the bot is ready, so ad deadlines that passed while the bot
   // was offline are handled right away.
   onReady: P.startTimer,
 
   // All the partnership buttons live here
   buttons: {
     partner_posted: P.onPosted, // "I Posted Our Ad" (in the DM and the ticket)
+    partner_ticket: P.onTicketButton, // "Open Ticket" (in the DM)
     partner_accept: (interaction) => P.decide(interaction, true),
     partner_deny: (interaction) => P.decide(interaction, false),
     partner_close: P.onClose,

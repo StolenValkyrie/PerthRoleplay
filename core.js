@@ -24,9 +24,7 @@ const PING_LABELS = { none: 'No pings', here: '@here', everyone: '@everyone' };
 const PING_TEXT = { here: '@here', everyone: '@everyone' };
 
 const DECIDED_TICKET_CLOSE_MS = 2 * 60 * 1000; // a decided submission's ticket closes after this
-const AUTO_DENY_REASON =
-  'You did not confirm that our ad was posted before the deadline, so the submission was denied automatically. ' +
-  'You are welcome to submit again whenever you are ready.';
+const NO_AD_REASON = 'No ad posted';
 
 // config.partnership options (all optional except the first two channels):
 //   submissionChannelId   where staff review submissions
@@ -36,7 +34,7 @@ const AUTO_DENY_REASON =
 //   ticketCategoryId      category for partnership tickets
 //   logChannelId          log channel
 //   staffRoleIds          extra roles that can manage partnerships (config.staffRoleIds also counts)
-//   adHours               hours the partner has to confirm they posted our ad (default 48)
+//   adHours               hours after acceptance to confirm our ad, or the partnership is removed (default 48)
 //   pingMoreHere          how many MORE members than our server they need to request @here (default 10)
 //   pingMoreEveryone      how many MORE members than our server they need to request @everyone (default 20)
 //   requirePermanentInvite  reject invites that expire (default true)
@@ -264,16 +262,34 @@ function pingLine(rec) {
   return `**Pings:** asked for ${asked}, allowed ${got}${need ? ` (${asked} needs ${fmtNum(need)}+ members)` : ''}`;
 }
 
+// True once the partnership was accepted but they still have not confirmed our ad
+const awaitingAd = (rec) => rec.status === 'accepted' && !rec.adPosted;
+
+// Opens a ticket, only when the partner presses it
+const ticketButton = (rec) =>
+  new ButtonBuilder()
+    .setCustomId(`partner_ticket:${rec.caseId}`)
+    .setLabel('Open Ticket')
+    .setStyle(ButtonStyle.Secondary);
+
 // The big green button partners press once they have posted our ad
 const postedButton = (rec) =>
   new ButtonBuilder()
     .setCustomId(`partner_posted:${rec.caseId}`)
     .setLabel(rec.adPosted ? 'Ad Confirmed' : 'I Posted Our Ad')
     .setStyle(ButtonStyle.Success)
-    .setDisabled(Boolean(rec.adPosted) || rec.status !== 'pending');
+    .setDisabled(Boolean(rec.adPosted) || !['pending', 'accepted'].includes(rec.status));
 
 // Two containers: the submission, then the submitter + DocksYS info (footer at the very bottom)
-function staffContainers(rec, { disabled = false, status = null } = {}) {
+function staffContainers(rec) {
+  const disabled = rec.status !== 'pending';
+  const by = rec.decidedBy ? `<@${rec.decidedBy}>` : 'staff';
+  const status = {
+    accepted: `Accepted by ${by}`,
+    denied: `Denied by ${by}: ${rec.decisionReason}`,
+    removed: `Removed ${rec.removedBy ? `by <@${rec.removedBy}>` : 'automatically'}: ${rec.removeReason}`,
+  }[rec.status];
+
   const buttons = [
     new ButtonBuilder().setCustomId('partner_accept').setLabel('Accept').setStyle(ButtonStyle.Success).setDisabled(disabled),
     new ButtonBuilder().setCustomId('partner_deny').setLabel('Deny').setStyle(ButtonStyle.Danger).setDisabled(disabled),
@@ -294,13 +310,14 @@ function staffContainers(rec, { disabled = false, status = null } = {}) {
     `**Notes:** ${rec.notes || 'N/A'}`,
     pingLine(rec),
     `**Submitted by:** <@${rec.submitterId}> • ${ts(rec.submittedAt, 'R')}`,
-    `**DM sent:** ${rec.dmOk ? 'Yes' : 'No (their DMs are closed)'}`,
-    rec.ticketChannelId ? `**Ticket:** <#${rec.ticketChannelId}>` : '**Ticket:** could not be created',
+    rec.ticketChannelId ? `**Ticket:** <#${rec.ticketChannelId}>` : '**Ticket:** not opened',
   ].join('\n');
 
   const adLine = rec.adPosted
-    ? `**Our ad:** the partner confirmed it is posted ${ts(rec.adPostedAt, 'R')}. Use **Their Server** to check before accepting.`
-    : `**Our ad:** waiting for the partner to confirm. Auto-denied ${ts(rec.deadline, 'R')} if they do not.`;
+    ? `**Our ad:** the partner confirmed it is posted ${ts(rec.adPostedAt, 'R')}. Use **Their Server** to check.`
+    : awaitingAd(rec)
+      ? `**Our ad:** not confirmed. The partnership is removed ${ts(rec.adDeadline, 'R')} if they do not confirm.`
+      : '**Our ad:** not confirmed yet. You can still accept; they get a deadline once accepted.';
 
   const main = build(
     [
@@ -351,29 +368,38 @@ function partnerPostView(rec) {
   );
 }
 
-// The DM (and the ticket message) with the one button the partner needs
+// The DM with the buttons the partner needs
 function dmReceivedView(rec, { reminder = false } = {}) {
   const ourAd = pc().ourAd;
-  const ticket = ticketUrl(rec);
+  const hours = adWindowMs() / HOUR;
+  const accepted = rec.status === 'accepted';
 
   const buttons = [postedButton(rec)];
-  if (ticket) buttons.push(new ButtonBuilder().setLabel('Open Your Ticket').setStyle(ButtonStyle.Link).setURL(ticket));
+  if (['pending', 'accepted'].includes(rec.status)) buttons.push(ticketButton(rec));
 
   const body = rec.adPosted
-    ? 'Thank you! You confirmed that our ad is posted. Staff will review your submission soon and you will get a DM with the result.'
+    ? accepted
+      ? 'Thank you! You confirmed that our ad is posted. Your partnership is all set.'
+      : 'Thank you! You confirmed that our ad is posted. Staff will review your submission soon and you will get a DM with the result.'
     : [
-        reminder ? 'Quick reminder, we are still waiting on you:' : 'Two quick steps and you are done:',
+        reminder
+          ? 'Quick reminder, we are still waiting on you:'
+          : accepted
+            ? `Great news! **${rec.serverName}** is now a partner of ours. One thing left to do:`
+            : 'Staff will review your submission. Please also do the following:',
         ourAd
           ? '**1.** Post our ad in your server (it is below).'
-          : '**1.** Post our ad in your server. Staff will send it to you in your ticket.',
+          : '**1.** Post our ad in your server. Press **Open Ticket** if you need it from staff.',
         '**2.** Press **I Posted Our Ad** at the bottom of this message.',
-        `-# Please do this before ${ts(rec.deadline)} (${ts(rec.deadline, 'R')}), or the submission is denied automatically.`,
+        accepted
+          ? `-# Please do this before ${ts(rec.adDeadline)} (${ts(rec.adDeadline, 'R')}), or your partnership is removed.`
+          : `-# Once accepted, you have ${hours} hours to do this, or the partnership is removed.`,
       ].join('\n');
 
   return build(
     [
-      `# Partnership Submission #${rec.caseId}`,
-      `Thanks for applying to partner with us, **${rec.serverName}**!`,
+      `# Partnership ${accepted ? 'Accepted' : 'Submission'} #${rec.caseId}`,
+      accepted ? null : `Thanks for applying to partner with us, **${rec.serverName}**!`,
       SEP,
       body,
       ...(ourAd && !rec.adPosted ? [SEP, '**Our ad**', ourAd] : []),
@@ -390,13 +416,15 @@ function ticketWelcomeView(rec) {
   const ourAd = pc().ourAd;
 
   const body = rec.adPosted
-    ? 'Thank you! You confirmed that our ad is posted. Staff will review your submission soon.'
+    ? 'Thank you! You confirmed that our ad is posted.'
     : [
         `<@${rec.submitterId}> welcome! This is your private chat with our staff about **${rec.serverName}**.`,
         '**1.** Post our ad in your server' + (ourAd ? ' (it is below).' : '. Ask here if you need it.'),
         '**2.** Press **I Posted Our Ad** below.',
-        `-# Please do this before ${ts(rec.deadline)} (${ts(rec.deadline, 'R')}).`,
-      ].join('\n');
+        awaitingAd(rec)
+          ? `-# Please do this before ${ts(rec.adDeadline)} (${ts(rec.adDeadline, 'R')}), or the partnership is removed.`
+          : null,
+      ].filter(Boolean).join('\n');
 
   return build(
     [
@@ -431,11 +459,11 @@ function chatWelcomeView(userId) {
 // STAFF MESSAGE + TICKETS
 // ==========================================
 
-async function refreshStaffMessage(client, rec, options) {
+async function refreshStaffMessage(client, rec) {
   try {
     const channel = await client.channels.fetch(rec.staffChannelId);
     const message = await channel.messages.fetch(rec.staffMessageId);
-    await message.edit({ components: staffContainers(rec, options), allowedMentions: { parse: [] } });
+    await message.edit({ components: staffContainers(rec), allowedMentions: { parse: [] } });
   } catch (error) {
     console.error('[partnership] Could not update the staff message:', error.message);
   }
@@ -513,8 +541,7 @@ async function submit(interaction) {
   if (pending) {
     return ack(
       interaction,
-      `You already have a pending submission (#${pending.caseId}).` +
-        (pending.ticketChannelId ? ` Finish it in <#${pending.ticketChannelId}> first.` : ' Please wait for staff to decide on it first.')
+      `You already have a pending submission (#${pending.caseId}). Please wait for staff to decide on it first.`
     );
   }
 
@@ -597,32 +624,20 @@ async function submit(interaction) {
     pingNeeds: { here: needHere, everyone: needEveryone },
     submitterId: user.id,
     submittedAt: now,
-    deadline: now + adWindowMs(),
+    adDeadline: null,
     adPosted: false,
     adPostedAt: null,
     reminded: false,
     ticketChannelId: null,
     ticketCloseAt: null,
-    dmOk: false,
     infoText: '',
     docksText: '',
   };
 
-  // ----- ticket -----
-  try {
-    const ticket = await createTicketChannel(
-      guild,
-      user.id,
-      `partner-${slug(rec.serverName)}`,
-      `Partnership #${rec.caseId}: ${rec.serverName} (${user.id})`
-    );
-    rec.ticketChannelId = ticket.id;
-  } catch (error) {
-    console.error('[partnership] Could not create the ticket:', error.message);
+  // ----- DM with the buttons (needed, because that is where they confirm our ad) -----
+  if (!(await dm(client, user.id, dmReceivedView(rec)))) {
+    return ack(interaction, 'I could not DM you. Please allow DMs from this server, then submit again.');
   }
-
-  // ----- DM with the button -----
-  rec.dmOk = await dm(client, user.id, dmReceivedView(rec));
 
   // ----- info for staff -----
   const [infoText, docks] = await Promise.all([buildInfo(guild, user), lookupDocksys(user.id)]);
@@ -640,25 +655,12 @@ async function submit(interaction) {
   rec.staffChannelId = subChannel.id;
   persist(rec);
 
-  // ----- ticket welcome (also has the button, for people whose DMs are closed) -----
-  if (rec.ticketChannelId) {
-    const ticket = await client.channels.fetch(rec.ticketChannelId).catch(() => null);
-
-    await ticket
-      ?.send({ components: [ticketWelcomeView(rec)], flags: V2, allowedMentions: { users: [user.id] } })
-      .catch(() => {});
-  }
-
   await log(client, `# Partnership Submitted\n**Case:** #${rec.caseId}\n**Server:** ${rec.serverName}\n**By:** <@${user.id}>\n[Jump to submission](${channelUrl(guild.id, subChannel.id)}/${staffMessage.id})`);
 
   const lines = [
     `Submitted! Your partnership is **#${rec.caseId}** (${rec.serverName}).`,
     '',
-    '**Next step:** post our ad in your server, then press **I Posted Our Ad**.',
-    rec.dmOk
-      ? 'The button is in the DM I just sent you.'
-      : `I could not DM you (your DMs are closed), so the button is in your ticket${rec.ticketChannelId ? `: <#${rec.ticketChannelId}>` : '.'}`,
-    `Please do it before ${ts(rec.deadline)}.`,
+    '**Next step:** check your DMs. Post our ad in your server, then press **I Posted Our Ad**.',
     granted !== asked
       ? `\nYour ${PING_LABELS[asked]} request was changed to ${PING_LABELS[granted]}. ` +
         (memberCount == null
@@ -686,7 +688,9 @@ async function onPosted(interaction) {
     return reply(interaction, 'Only the person who submitted this partnership can press this.', { footer: false });
   }
 
-  if (rec.status !== 'pending') return reply(interaction, `This submission is already ${rec.status}.`, { footer: false });
+  if (!['pending', 'accepted'].includes(rec.status)) {
+    return reply(interaction, `This submission is already ${rec.status}.`, { footer: false });
+  }
 
   if (!rec.adPosted) {
     rec.adPosted = true;
@@ -700,7 +704,7 @@ async function onPosted(interaction) {
       await tellTicket(
         interaction.client,
         rec,
-        `${approvalRoleId() ? `<@&${approvalRoleId()}> ` : ''}<@${rec.submitterId}> confirmed that our ad is posted. Staff will review the submission shortly.`,
+        `${approvalRoleId() ? `<@&${approvalRoleId()}> ` : ''}<@${rec.submitterId}> confirmed that our ad is posted. ${rec.status === 'pending' ? 'Staff will review the submission shortly.' : ''}`,
         approvalRoleId() ? [approvalRoleId()] : []
       );
     }
@@ -752,7 +756,17 @@ async function acceptRecord(client, rec, byId) {
     }
   }
 
+  // They may have pressed a button while we were posting, so keep what was saved meanwhile
+  const latest = findByCase(rec.caseId);
+  if (latest) {
+    rec.adPosted = latest.adPosted;
+    rec.adPostedAt = latest.adPostedAt;
+    rec.ticketChannelId = latest.ticketChannelId;
+  }
+
   rec.status = 'accepted';
+  rec.adDeadline = rec.adPosted ? null : Date.now() + adWindowMs();
+  rec.reminded = false;
   rec.decidedBy = byId;
   rec.decidedAt = Date.now();
   rec.postMessageId = posted.id;
@@ -764,12 +778,14 @@ async function acceptRecord(client, rec, byId) {
   await dm(
     client,
     rec.submitterId,
-    dmView(
-      'Partnership Accepted',
-      `Great news! **${rec.serverName}** is now a partner of ours (submission #${rec.caseId}).\n` +
-        `Your partnership was posted in <#${channel.id}>.` +
-        (given.length ? '\nYou and your representatives in our server received the partner role.' : '')
-    )
+    rec.adPosted
+      ? dmView(
+          'Partnership Accepted',
+          `Great news! **${rec.serverName}** is now a partner of ours (submission #${rec.caseId}).\n` +
+            `Your partnership was posted in <#${channel.id}>.` +
+            (given.length ? '\nYou and your representatives in our server received the partner role.' : '')
+        )
+      : dmReceivedView(rec)
   );
 
   await tellTicket(client, rec, `Accepted by <@${byId}>. Your partnership is live. This ticket closes ${ts(rec.ticketCloseAt ?? Date.now(), 'R')}.`);
@@ -777,28 +793,34 @@ async function acceptRecord(client, rec, byId) {
   await log(client, `# Partnership Accepted\n**Case:** #${rec.caseId} (${rec.serverName})\n**By:** <@${byId}>\n**Posted:** ${channelUrl(guild.id, channel.id)}/${posted.id}`);
 }
 
-async function denyRecord(client, rec, { reason, byId = null, auto = false }) {
+async function denyRecord(client, rec, { reason, byId }) {
+  rec.ticketChannelId = findByCase(rec.caseId)?.ticketChannelId ?? rec.ticketChannelId;
+
   rec.status = 'denied';
   rec.decidedBy = byId;
   rec.decidedAt = Date.now();
   rec.decisionReason = reason;
-  rec.auto = auto;
   rec.ticketCloseAt = rec.ticketChannelId ? Date.now() + DECIDED_TICKET_CLOSE_MS : null;
   persist(rec);
 
-  await refreshStaffMessage(client, rec, {
-    disabled: true,
-    status: auto ? 'Auto-denied: the partner did not confirm our ad in time.' : `Denied by <@${byId}>: ${reason}`,
-  });
+  await refreshStaffMessage(client, rec);
 
   await dm(client, rec.submitterId, dmView('Partnership Denied', `Your submission **#${rec.caseId}** for **${rec.serverName}** was denied.\n\n**Reason:** ${reason}`));
 
-  await tellTicket(client, rec, `Denied${auto ? ' automatically' : ` by <@${byId}>`}: ${reason}\nThis ticket closes ${ts(rec.ticketCloseAt ?? Date.now(), 'R')}.`);
+  await tellTicket(client, rec, `Denied by <@${byId}>: ${reason}\nThis ticket closes ${ts(rec.ticketCloseAt ?? Date.now(), 'R')}.`);
 
-  await log(client, `# Partnership Denied\n**Case:** #${rec.caseId} (${rec.serverName})\n**By:** ${auto ? 'Automatic (ad not confirmed)' : `<@${byId}>`}\n**Reason:** ${reason}`);
+  await log(client, `# Partnership Denied\n**Case:** #${rec.caseId} (${rec.serverName})\n**By:** <@${byId}>\n**Reason:** ${reason}`);
 }
 
-async function removeRecord(client, rec, { reason, byId }) {
+async function removeRecord(client, rec, { reason, byId = null }) {
+  // Saved first, so a button press during the removal cannot undo it
+  rec.status = 'removed';
+  rec.removedBy = byId;
+  rec.removedAt = Date.now();
+  rec.removeReason = reason;
+  rec.ticketCloseAt = rec.ticketChannelId ? Date.now() + DECIDED_TICKET_CLOSE_MS : null;
+  persist(rec);
+
   // Take down the public post
   if (rec.postChannelId && rec.postMessageId) {
     try {
@@ -823,17 +845,12 @@ async function removeRecord(client, rec, { reason, byId }) {
     }
   }
 
-  rec.status = 'removed';
-  rec.removedBy = byId;
-  rec.removedAt = Date.now();
-  rec.removeReason = reason;
-  persist(rec);
-
-  await refreshStaffMessage(client, rec, { disabled: true, status: `Removed by <@${byId}>: ${reason}` });
+  await refreshStaffMessage(client, rec);
+  await tellTicket(client, rec, `Partnership removed: ${reason}\nThis ticket closes ${ts(rec.ticketCloseAt ?? Date.now(), 'R')}.`);
 
   const dmOk = await dm(client, rec.submitterId, dmView('Partnership Removed', `Your partnership ad for **${rec.serverName}** (#${rec.caseId}) has been removed.\n\n**Reason:** ${reason}`));
 
-  await log(client, `# Partnership Removed\n**Case:** #${rec.caseId} (${rec.serverName})\n**By:** <@${byId}>\n**Reason:** ${reason}\n**Sender notified:** ${dmOk ? 'Yes' : 'No (DMs closed)'}`);
+  await log(client, `# Partnership Removed\n**Case:** #${rec.caseId} (${rec.serverName})\n**By:** ${byId ? `<@${byId}>` : 'Automatic'}\n**Reason:** ${reason}\n**Sender notified:** ${dmOk ? 'Yes' : 'No (DMs closed)'}`);
 
   return dmOk;
 }
@@ -856,14 +873,6 @@ async function decide(interaction, accepted) {
 
   if (rec.status !== 'pending') return reply(interaction, 'This submission has already been handled.', { footer: false });
 
-  if (accepted && !rec.adPosted) {
-    return reply(
-      interaction,
-      'They have not confirmed that our ad is posted yet. You can accept once they press **I Posted Our Ad**.',
-      { footer: false }
-    );
-  }
-
   await interaction.deferUpdate();
 
   if (accepted) {
@@ -874,7 +883,7 @@ async function decide(interaction, accepted) {
       return interaction.followUp({ content: error.message || 'Something went wrong accepting that.', flags: EPH }).catch(() => {});
     }
 
-    return refreshStaffMessage(interaction.client, rec, { disabled: true, status: `Accepted by <@${interaction.user.id}>` });
+    return refreshStaffMessage(interaction.client, rec);
   }
 
   return denyRecord(interaction.client, rec, {
@@ -962,7 +971,7 @@ async function listCommand(interaction) {
         (active.length > 20 ? `\n…and ${active.length - 20} more` : '')
       : '\nNo active partners yet.',
     waiting.length
-      ? '\n**Waiting**\n' + waiting.slice(0, 10).map((r) => `#${r.caseId} • ${r.serverName} • ${r.adPosted ? 'ad confirmed, ready to review' : 'waiting for them to confirm our ad'}`).join('\n')
+      ? '\n**Waiting**\n' + waiting.slice(0, 10).map((r) => `#${r.caseId} • ${r.serverName} • ${r.adPosted ? 'ad confirmed' : 'ad not confirmed yet'}`).join('\n')
       : null,
     '\n-# Use the case option to see one in detail.',
   ].filter((l) => l !== null);
@@ -1099,6 +1108,64 @@ async function openDiscussionTicket(interaction) {
   return ack(interaction, `Your partnership ticket is open: ${channel}`);
 }
 
+// Open Ticket button in the DM: the only way a submission ticket gets made
+const openingTickets = new Set();
+
+async function onTicketButton(interaction) {
+  startTimer(interaction.client);
+  await defer(interaction);
+
+  const { client, user } = interaction;
+  const caseId = Number(interaction.customId.split(':')[1]);
+  const rec = findByCase(caseId);
+
+  if (!rec) return ack(interaction, 'I could not find this submission.');
+  if (user.id !== rec.submitterId) return ack(interaction, 'Only the person who submitted this partnership can do this.');
+  if (!['pending', 'accepted'].includes(rec.status)) return ack(interaction, `This submission is already ${rec.status}.`);
+  if (getBlacklist().users[user.id]) return ack(interaction, 'You cannot open partnership tickets right now.');
+
+  if (openingTickets.has(caseId)) return ack(interaction, 'Your ticket is already being opened.');
+  openingTickets.add(caseId);
+
+  try {
+    if (rec.ticketChannelId && (await client.channels.fetch(rec.ticketChannelId).catch(() => null))) {
+      return ack(interaction, `Your ticket is already open: <#${rec.ticketChannelId}>`);
+    }
+
+    const guild = await client.guilds.fetch(rec.ourGuildId);
+
+    // Also caches the user, which the channel permissions need
+    if (!(await guild.members.fetch(user.id).catch(() => null))) {
+      return ack(interaction, 'You need to be in our server to open a ticket.');
+    }
+
+    const channel = await createTicketChannel(
+      guild,
+      user.id,
+      `partner-${slug(rec.serverName)}`,
+      `Partnership #${rec.caseId}: ${rec.serverName} (${user.id})`
+    );
+
+    const latest = findByCase(caseId);
+    latest.ticketChannelId = channel.id;
+    latest.ticketCloseAt = null;
+    persist(latest);
+
+    await channel
+      .send({ components: [ticketWelcomeView(latest)], flags: V2, allowedMentions: { users: [user.id] } })
+      .catch(() => {});
+    await refreshStaffMessage(client, latest);
+    await log(client, `# Partnership Ticket Opened\n<@${user.id}> opened ${channel} for #${caseId}.`);
+
+    return ack(interaction, `Your partnership ticket is open: ${channel}`);
+  } catch (error) {
+    console.error('[partnership] Could not create the ticket:', error.message);
+    return ack(interaction, 'I could not open a ticket. Please tell a staff member.');
+  } finally {
+    openingTickets.delete(caseId);
+  }
+}
+
 // Close Ticket button (submission tickets and discussion tickets)
 async function onClose(interaction) {
   const rec = findByTicket(interaction.channelId);
@@ -1142,7 +1209,7 @@ async function onLinkButton(interaction) {
 }
 
 // ==========================================
-// TIMER: reminder, auto-deny, closing decided tickets
+// TIMER: reminder, removal when our ad is not confirmed, closing decided tickets
 // ==========================================
 
 let timer = null;
@@ -1153,30 +1220,34 @@ async function tick(client) {
   busy = true;
 
   try {
-    const now = Date.now();
-
-    for (const rec of records()) {
+    for (const { caseId } of records()) {
       try {
-        if (rec.status === 'pending' && !rec.adPosted) {
-          if (now >= rec.deadline) {
-            await denyRecord(client, rec, { reason: AUTO_DENY_REASON, auto: true });
+        // Read fresh each time, because buttons can be pressed while this loop is running
+        const rec = findByCase(caseId);
+        if (!rec) continue;
+
+        const now = Date.now();
+
+        if (awaitingAd(rec) && rec.adDeadline) {
+          if (now >= rec.adDeadline) {
+            await removeRecord(client, rec, { reason: NO_AD_REASON });
             continue;
           }
 
           // One reminder when a quarter of the time is left
-          if (!rec.reminded && rec.deadline - now <= adWindowMs() * 0.25) {
+          if (!rec.reminded && rec.adDeadline - now <= adWindowMs() * 0.25) {
             rec.reminded = true;
             persist(rec);
 
             await dm(client, rec.submitterId, dmReceivedView(rec, { reminder: true }));
 
-            await tellTicket(client, rec, `<@${rec.submitterId}> reminder: please post our ad and press **I Posted Our Ad** before ${ts(rec.deadline)} (${ts(rec.deadline, 'R')}), or this submission is denied automatically.`);
+            await tellTicket(client, rec, `<@${rec.submitterId}> reminder: please post our ad and press **I Posted Our Ad** before ${ts(rec.adDeadline)} (${ts(rec.adDeadline, 'R')}), or this partnership is removed.`);
           }
         }
 
         if (rec.ticketCloseAt && now >= rec.ticketCloseAt) await closeTicketNow(client, rec);
       } catch (error) {
-        console.error(`[partnership] Timer error on #${rec.caseId}:`, error);
+        console.error(`[partnership] Timer error on #${caseId}:`, error);
       }
     }
   } finally {
@@ -1204,6 +1275,7 @@ module.exports = {
   openDiscussionTicket,
   decide,
   onPosted,
+  onTicketButton,
   onClose,
   onLinkButton,
   startTimer,
