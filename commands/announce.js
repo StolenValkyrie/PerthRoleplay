@@ -21,11 +21,15 @@ const { SEP, build, payload, reply, isStaff, loadStore, saveStore, truncate } = 
 // SETTINGS
 // ==========================================
 
-// Paste your banner image link between the quotes. Leave '' for no banner.
-const BANNER = '';
+// Banner shown at the top. Use '' for no banner.
+const BANNER = 'https://cdn.phototourl.com/member/2026-12-21-08f7a529-29dc-4a04-8be1-e74f01b8a71a.png';
 
 const ANNOUNCEMENT_CHANNEL_ID = '1566125747792257134';
 const LOG_CHANNEL_ID = '1584480582186967261';
+// The role pinged by /announce. Leave '' and the bot finds a role called "Announcements"
+// (or "Announcement Pings"), and creates one if there is none.
+const PING_ROLE_ID = '1566066035138756628';
+const PING_ROLE_NAME = /^announcements?( pings?)?$/i;
 const DM_DELAY_MS = 1500; // gap between DMs, so Discord does not treat the bot as spam
 const OPT_OUT_STORE = 'dmoptout';
 const PENDING_STORE = 'announcepending'; // posts waiting for their author to confirm
@@ -48,13 +52,46 @@ async function log(client, text) {
 }
 
 // ==========================================
+// PING ROLE
+// ==========================================
+
+const findRole = (guild) =>
+  guild.roles.cache.get(PING_ROLE_ID) ?? guild.roles.cache.find((r) => PING_ROLE_NAME.test(r.name)) ?? null;
+
+async function getRole(guild) {
+  return findRole(guild) ?? guild.roles.create({ name: 'Announcements', mentionable: false, reason: 'Announcement pings' });
+}
+
+async function togglePings(interaction) {
+  await interaction.deferReply({ flags: 64 });
+
+  const answer = (text) => interaction.editReply(payload(build([text])));
+
+  try {
+    const role = await getRole(interaction.guild);
+    const { roles } = interaction.member;
+
+    if (roles.cache.has(role.id)) {
+      await roles.remove(role);
+      return await answer('You will no longer be pinged for announcements.');
+    }
+
+    await roles.add(role);
+    return await answer('You will now be pinged for announcements.');
+  } catch (error) {
+    console.error('[announce] Could not change the ping role:', error.message);
+    return answer('I could not change your role. Please tell a staff member.');
+  }
+}
+
+// ==========================================
 // CONTAINER
 // ==========================================
 
 const separator = () => new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small);
 
 // Banner, text, images, opt-out button (DMs only), footer
-function announcement({ title, body, images = [], link = null, dm = false, ping = '' }) {
+function announcement({ title, body, images = [], link = null, dm = false, ping = '', pingButton = false }) {
   const text = [title ? `# ${title}` : null, truncate(body, 3500), link ? `-# [View the original message](${link})` : null]
     .filter(Boolean)
     .join('\n');
@@ -77,6 +114,15 @@ function announcement({ title, body, images = [], link = null, dm = false, ping 
     container.addActionRowComponents(
       new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId('announce_optout').setLabel('Opt Out of DMs').setStyle(ButtonStyle.Secondary)
+      )
+    );
+  }
+
+  if (pingButton) {
+    container.addSeparatorComponents(separator());
+    container.addActionRowComponents(
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('announce_pings').setLabel('Announcement Pings On/Off').setStyle(ButtonStyle.Primary)
       )
     );
   }
@@ -170,7 +216,8 @@ function readMessage(message) {
     .filter(Boolean)
     .join('\n')
     // Role and user mentions do not show properly in DMs, so turn them into names
-    .replace(/<@&(\d+)>/g, (_, id) => `@${message.guild.roles.cache.get(id)?.name ?? 'role'}`)
+    // The announcement ping is left out of DMs; other roles are shown by name
+    .replace(/<@&(\d+)>/g, (_, id) => (id === findRole(message.guild)?.id ? '' : `@${message.guild.roles.cache.get(id)?.name ?? 'role'}`))
     .replace(/<@!?(\d+)>/g, (_, id) => `@${message.mentions.users.get(id)?.username ?? 'user'}`)
     .replace(/@(everyone|here)/g, '')
     .trim();
@@ -283,7 +330,7 @@ async function onDecision(interaction, send) {
 function openModal(interaction, mode) {
   if (!isStaff(interaction.member)) return reply(interaction, 'You do not have permission to use this.');
 
-  const ping = interaction.options.getString('ping') ?? 'none';
+  const ping = interaction.options.getString('ping') ?? 'role';
 
   return interaction.showModal(
     new ModalBuilder()
@@ -316,10 +363,19 @@ async function onModal(interaction) {
 
   if (mode === 'post') {
     const channel = await client.channels.fetch(ANNOUNCEMENT_CHANNEL_ID);
+    let pingText = PINGS[ping] ?? '';
+    let allowedMentions = pingText ? { parse: ['everyone'] } : { parse: [] };
+
+    if (ping === 'role') {
+      const role = await getRole(guild).catch(() => null);
+      if (role) {
+        pingText = `<@&${role.id}>`;
+        allowedMentions = { parse: [], roles: [role.id] };
+      }
+    }
+
     const posted = await channel.send(
-      payload(announcement({ ...content, ping: PINGS[ping] }), {
-        allowedMentions: PINGS[ping] ? { parse: ['everyone'] } : { parse: [] },
-      })
+      payload(announcement({ ...content, ping: pingText, pingButton: true }), { allowedMentions })
     );
     source = `/announce by <@${user.id}> (${posted.url})`;
   }
@@ -368,12 +424,13 @@ const post = {
     o
       .setName('ping')
       .setDescription('Ping in the announcement channel')
-      .addChoices({ name: 'No ping', value: 'none' }, { name: '@here', value: 'here' }, { name: '@everyone', value: 'everyone' })
+      .addChoices({ name: '@Announcements (default)', value: 'role' }, { name: 'No ping', value: 'none' }, { name: '@here', value: 'here' }, { name: '@everyone', value: 'everyone' })
   ),
   execute: (interaction) => openModal(interaction, 'post'),
   ready: (client) => client.on(Events.MessageCreate, (m) => onMessage(m).catch((e) => console.error('[announce]', e))),
   modals: { announce_modal: onModal },
   buttons: {
+    announce_pings: togglePings,
     announce_confirm: (i) => onDecision(i, true),
     announce_cancel: (i) => onDecision(i, false),
     announce_optout: (i) => setOptOut(i, true),
