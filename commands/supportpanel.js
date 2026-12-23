@@ -73,7 +73,7 @@ function openModal(key) {
           transcriptSaved: false,
         });
         changed = true;
-      } else if (t.openerId === interaction.user.id) {
+      } else if (t.openerId === interaction.user.id && t.type !== 'giveaway') {
         if (changed) saveTickets(tickets);
         return reply(interaction, `You already have an open ticket: <#${t.channelId}>`);
       }

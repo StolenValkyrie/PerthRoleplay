@@ -16,7 +16,8 @@ const {
 } = require('discord.js');
 
 const config = require('../config');
-const { isAdmin, reply, msgReply } = require('../lib/helpers');
+const { isAdmin, reply, msgReply, randomId } = require('../lib/helpers');
+const { loadTickets, saveTickets, findByChannel } = require('../lib/tickets');
 
 const V2 = MessageFlags.IsComponentsV2;
 const cfg = config.giveaway ?? {};
@@ -601,8 +602,13 @@ async function onClaim(interaction) {
     return reply(interaction, 'You are not a winner of this giveaway.');
   }
 
+  // g.claims holds the ticket ID. If that ticket was closed, the winner can open a new one.
   if (g.claims[uid]) {
-    return reply(interaction, `Your claim ticket is already open: <#${g.claims[uid]}>`);
+    const open = Object.values(loadTickets()).find((t) => t.id === g.claims[uid] && t.status === 'open');
+
+    if (open) return reply(interaction, `Your claim ticket is already open: <#${open.channelId}>`);
+
+    delete g.claims[uid];
   }
 
   await interaction.deferUpdate();
@@ -649,7 +655,33 @@ async function onClaim(interaction) {
     });
   }
 
-  g.claims[uid] = ticket.id;
+  // Saved like any other ticket, so /ticket, >claim, >close, >rename, ticket lookup, transcripts and
+  // the ticket log all work in it. roleIds lets the claim staff manage it.
+  const tickets = loadTickets();
+  const ticketId = randomId('CLM', tickets);
+
+  tickets[ticketId] = {
+    id: ticketId,
+    type: 'giveaway',
+    typeLabel: 'Giveaway Claim',
+    roleIds: staff,
+    giveawayId: g.id,
+    channelId: ticket.id,
+    openerId: uid,
+    openerName: interaction.user.username,
+    reason: `Giveaway prize: ${g.prize}`,
+    openedAt: Math.floor(Date.now() / 1000),
+    status: 'open',
+    claimedBy: null,
+    closedBy: null,
+    closedAt: null,
+    closeReason: null,
+    transcriptSaved: false,
+  };
+
+  saveTickets(tickets);
+
+  g.claims[uid] = ticketId;
   save();
 
   const ping = staff.map((id) => `<@&${id}>`).join(' ');
@@ -666,6 +698,14 @@ async function onClaim(interaction) {
               `[Jump to giveaway](${link(g)})\n\n` +
               (ping ? `${ping} please help them claim their prize.` : 'A staff member will be with you shortly.')
           )
+        ).addActionRowComponents(
+          // Same buttons as a support ticket (their handlers work in any ticket)
+          new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setCustomId('ticket_claim').setLabel('Claim').setStyle(ButtonStyle.Success),
+            new ButtonBuilder().setCustomId('ticket_unclaim').setLabel('Unclaim').setStyle(ButtonStyle.Secondary),
+            new ButtonBuilder().setCustomId('ticket_close').setLabel('Close').setStyle(ButtonStyle.Danger),
+            new ButtonBuilder().setCustomId('ticket_rename').setLabel('Rename').setStyle(ButtonStyle.Secondary)
+          )
         ),
       ],
       flags: V2,
@@ -675,7 +715,7 @@ async function onClaim(interaction) {
 
   await interaction.editReply({ components: [claimView(g, guild.name, ticket.id)] }).catch(() => {});
 
-  await log(client, `# Prize Claim Opened\n<@${uid}> opened a claim for **${g.prize}**: ${ticket}`);
+  await log(client, `# Prize Claim Opened\n<@${uid}> opened a claim for **${g.prize}**: ${ticket} (ticket \`${ticketId}\`)`);
 }
 
 // ==========================================
