@@ -10,7 +10,7 @@ const { f, mention, quote, t } = require('../lib/logging');
 
 const ai = require('../lib/ai');
 
-const MAX_NOTES = 20;
+const MAX_NOTES = 50;
 
 // ==========================================
 // PERMISSIONS
@@ -38,6 +38,7 @@ const logChange = (client, userId, change) =>
 
 function statusText() {
   const settings = ai.loadSettings();
+  const chat = ai.chatSettings();
 
   const typeLines = Object.entries(types).map(
     ([key, type]) => `${type.label}: ${state(ai.typeEnabled(key))}`
@@ -47,10 +48,13 @@ function statusText() {
     '# AI Status',
     '',
     `**Overall:** ${state(ai.globalEnabled())}`,
+    `**Follow-up replies:** ${state(ai.chatEnabled())}`,
     `**Model:** ${config.ai.model}`,
     `**API key:** ${process.env.GROQ_API_KEY ? 'Set' : '⚠️ Missing (GROQ_API_KEY)'}`,
     `**AI log channel:** ${config.ai.logChannelId ? `<#${config.ai.logChannelId}>` : 'Not set'}`,
     `**Staff notes:** ${settings.notes.length}/${MAX_NOTES}`,
+    `**Warnings before it closes a ticket:** ${chat.warnLimit}`,
+    `**Max AI messages per ticket:** ${chat.maxReplies}`,
     '',
     '**Ticket types**',
     ...typeLines,
@@ -65,6 +69,19 @@ async function setPower(client, userId, enabled) {
   await logChange(client, userId, `Turned the AI **${enabled ? 'on' : 'off'}** for every ticket`);
 
   return `The AI is now **${enabled ? 'on' : 'off'}** for every ticket.`;
+}
+
+// Follow-up replies: whether the AI keeps answering after its first message
+async function setChat(client, userId, enabled) {
+  const settings = ai.loadSettings();
+  settings.chat = enabled;
+  ai.saveSettings(settings);
+
+  await logChange(client, userId, `Turned AI follow-up replies **${enabled ? 'on' : 'off'}**`);
+
+  return enabled
+    ? 'The AI will now keep answering in tickets until staff join. It can escalate, warn and close tickets by itself.'
+    : 'The AI will now only post its first response in a ticket.';
 }
 
 async function setType(client, userId, key, enabled) {
@@ -240,6 +257,7 @@ const PREFIX_USAGE =
   'AI commands:\n' +
   '`>ai status`\n' +
   '`>ai on` / `>ai off`\n' +
+  '`>ai chat <on|off>` (follow-up replies after the first message)\n' +
   '`>ai type <general|highrank|directives|internalaffairs> <on|off>`\n' +
   '`>ai note add <text>`\n' +
   '`>ai note remove <number>`\n' +
@@ -257,6 +275,15 @@ module.exports = {
       sub
         .setName('power')
         .setDescription('Turn the AI on or off for every ticket')
+        .addBooleanOption((option) =>
+          option.setName('enabled').setDescription('On or off').setRequired(true)
+        )
+    )
+
+    .addSubcommand((sub) =>
+      sub
+        .setName('chat')
+        .setDescription('Turn follow-up replies on or off (the AI keeps answering after its first message)')
         .addBooleanOption((option) =>
           option.setName('enabled').setDescription('On or off').setRequired(true)
         )
@@ -309,6 +336,11 @@ module.exports = {
         .addSubcommand((sub) => sub.setName('list').setDescription('List all notes'))
     ),
 
+  // Starts listening for follow-up messages in tickets as soon as the bot is ready.
+  // Also add this line to your ready event so tickets opened before a restart keep working:
+  //   require('./lib/ai').registerListener(client);
+  onReady: (client) => ai.registerListener(client),
+
   // ========================================
   // SLASH COMMAND
   // ========================================
@@ -317,6 +349,8 @@ module.exports = {
     if (!canManageAi(interaction.member)) {
       return reply(interaction, NO_PERMISSION);
     }
+
+    ai.registerListener(interaction.client);
 
     const client = interaction.client;
     const userId = interaction.user.id;
@@ -342,6 +376,10 @@ module.exports = {
 
     if (sub === 'power') {
       return reply(interaction, await setPower(client, userId, interaction.options.getBoolean('enabled')));
+    }
+
+    if (sub === 'chat') {
+      return reply(interaction, await setChat(client, userId, interaction.options.getBoolean('enabled')));
     }
 
     if (sub === 'type') {
@@ -372,6 +410,8 @@ module.exports = {
     async ai(message, args, rest) {
       if (!canManageAi(message.member)) return msgReply(message, NO_PERMISSION);
 
+      ai.registerListener(message.client);
+
       const client = message.client;
       const userId = message.author.id;
       const sub = args[0]?.toLowerCase();
@@ -380,6 +420,14 @@ module.exports = {
 
       if (sub === 'on' || sub === 'off') {
         return msgReply(message, await setPower(client, userId, sub === 'on'));
+      }
+
+      if (sub === 'chat') {
+        const value = args[1]?.toLowerCase();
+
+        if (!['on', 'off'].includes(value)) return msgReply(message, PREFIX_USAGE);
+
+        return msgReply(message, await setChat(client, userId, value === 'on'));
       }
 
       if (sub === 'type') {
