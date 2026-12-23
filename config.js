@@ -266,20 +266,25 @@ module.exports = {
   // TICKET AI
   // Posts one AI answer (in its own message under the ticket panel) when a ticket opens.
   // Uses Groq. Needs GROQ_API_KEY in your .env file (or your host's environment variables).
-  // Buttons under the answer: Escalate, Information, Disclaimer, This Solved It.
+  // Buttons under the answer: Escalate, Resolve, Information, Disclaimer (and Continue if cut off).
   // Staff can change the on/off switches live with /ai or >ai, and add notes with /ai note add.
   // ==========================================
   ai: {
     // Master switch (/ai power overrides this without editing the file)
     enabled: true,
 
-    // Model used for answers
-    // Groq model ID. Others you can try: 'llama-3.1-8b-instant' (faster, weaker), 'openai/gpt-oss-120b'
-    model: 'llama-3.3-70b-versatile',
+    // Model used for answers (Groq model ID). The fallbacks are tried if it is busy or unavailable.
+    model: 'openai/gpt-oss-120b',
+    fallbackModels: ['openai/gpt-oss-20b'],
 
-    // Longest answer the AI can write (tokens) and the hard cut-off for the posted text (characters)
-    maxTokens: 700,
+    // Most tokens one answer can use, including the model's thinking
+    maxTokens: 1500,
+    // Longest single message (characters). Anything longer is behind a Continue button.
     maxChars: 1800,
+
+    // Most characters all staff notes can add up to. They are sent with every reply, so a big
+    // number uses up your Groq limit much faster.
+    maxNotesChars: 8000,
 
     // Give up on a request after this many seconds
     timeoutSeconds: 30,
@@ -290,10 +295,10 @@ module.exports = {
 
     // Text shown (privately) when someone presses the Information and Disclaimer buttons.
     // Leave '' to use the built-in text. Supports markdown.
-    infoText: 'This AI assistant is powered by Meta\'s Llama 3.3 model, run through Groq. It can answer questions about the server, the game and the rules, but it is not perfect and may give incorrect answers. If you are unsure about an answer, please ask a staff member.',
+    infoText: 'This AI assistant is powered by OpenAI\'s gpt-oss model, run through Groq. It can answer questions about the server, the game and the rules, but it is not perfect and may give incorrect answers. If you are unsure about an answer, please ask a staff member.',
     disclaimerText: `# **PERTH ROLEPLAY 2026 | AI TICKET DISCLAIMER**
 
-This AI assistant is powered by **Meta's Llama 3.3 model, run through Groq**, and is operated by Perth Roleplay. The code, systems, and resources associated with this bot are developed and owned by **Perth Roleplay Development**. All associated code and resources are copyrighted.
+This AI assistant is powered by **OpenAI's gpt-oss model, run through Groq**, and is operated by Perth Roleplay. The code, systems, and resources associated with this bot are developed and owned by **Perth Roleplay Development**. All associated code and resources are copyrighted.
 
 Please be aware that this AI assistant is not perfect and may provide inaccurate, incomplete, or incorrect information. If you are unsure about any response, please seek clarification from a staff member.
 

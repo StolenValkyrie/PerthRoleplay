@@ -11,6 +11,9 @@ const { f, mention, quote, t } = require('../lib/logging');
 const ai = require('../lib/ai');
 
 const MAX_NOTES = 50;
+const MAX_NOTE_LENGTH = 4000; // one note
+const MAX_NOTES_TOTAL = config.ai.maxNotesChars ?? 8000; // all notes together (they are sent with every reply)
+const MAX_FILE_BYTES = 32 * 1024;
 
 // ==========================================
 // PERMISSIONS
@@ -52,7 +55,7 @@ function statusText() {
     `**Model:** ${config.ai.model}`,
     `**API key:** ${process.env.GROQ_API_KEY ? 'Set' : '⚠️ Missing (GROQ_API_KEY)'}`,
     `**AI log channel:** ${config.ai.logChannelId ? `<#${config.ai.logChannelId}>` : 'Not set'}`,
-    `**Staff notes:** ${settings.notes.length}/${MAX_NOTES}`,
+    `**Staff notes:** ${settings.notes.length}/${MAX_NOTES} (${noteChars(settings.notes)}/${MAX_NOTES_TOTAL} characters)`,
     `**Warnings before it closes a ticket:** ${chat.warnLimit}`,
     `**Max AI messages per ticket:** ${chat.maxReplies}`,
     '',
@@ -98,21 +101,61 @@ async function setType(client, userId, key, enabled) {
   return `The AI is now **${enabled ? 'on' : 'off'}** for ${types[key].label} tickets.`;
 }
 
-async function addNote(client, userId, text) {
+const noteChars = (notes) => notes.reduce((total, note) => total + note.text.length, 0);
+
+const preview = (text, max) => (text.length > max ? `${text.slice(0, max)}...` : text);
+
+// Reads a .txt or .md attachment: { text } or { error }
+async function readNoteFile(file) {
+  if (!/\.(txt|md)$/i.test(file.name ?? '')) return { error: 'The file must be a .txt or .md file.' };
+  if (file.size > MAX_FILE_BYTES) return { error: 'That file is too big.' };
+
+  try {
+    const response = await fetch(file.url, { signal: AbortSignal.timeout(10000) });
+
+    if (!response.ok) return { error: 'I could not download that file.' };
+
+    return { text: (await response.text()).trim() };
+  } catch {
+    return { error: 'I could not download that file.' };
+  }
+}
+
+async function addNote(client, userId, typed, file) {
+  let text = (typed ?? '').trim();
+
+  if (file) {
+    const result = await readNoteFile(file);
+
+    if (result.error) return result.error;
+
+    text = [text, result.text].filter(Boolean).join('\n');
+  }
+
+  if (!text) return 'Give me some text or attach a .txt file.';
+
+  if (text.length > MAX_NOTE_LENGTH) {
+    return `That note is ${text.length} characters. The limit is ${MAX_NOTE_LENGTH}, so split it into two notes.`;
+  }
+
   const settings = ai.loadSettings();
 
   if (settings.notes.length >= MAX_NOTES) {
     return `You can only have ${MAX_NOTES} notes. Remove one first.`;
   }
 
-  const note = text.slice(0, 500);
+  const free = MAX_NOTES_TOTAL - noteChars(settings.notes);
 
-  settings.notes.push({ text: note, by: userId, at: Math.floor(Date.now() / 1000) });
+  if (text.length > free) {
+    return `Not enough room: this note is ${text.length} characters and ${Math.max(0, free)} are free. Remove or shorten a note first.`;
+  }
+
+  settings.notes.push({ text, by: userId, at: Math.floor(Date.now() / 1000) });
   ai.saveSettings(settings);
 
-  await logChange(client, userId, `Added note #${settings.notes.length}\n${quote(note, 500)}`);
+  await logChange(client, userId, `Added note #${settings.notes.length} (${text.length} characters)\n${quote(text, 1500)}`);
 
-  return `Note added (#${settings.notes.length}). The AI will use it from the next response.`;
+  return `Note added (#${settings.notes.length}, ${text.length} characters). The AI will use it from the next response.`;
 }
 
 async function removeNote(client, userId, number) {
@@ -125,21 +168,46 @@ async function removeNote(client, userId, number) {
   const [removed] = settings.notes.splice(number - 1, 1);
   ai.saveSettings(settings);
 
-  await logChange(client, userId, `Removed a note\n${quote(removed.text, 500)}`);
+  await logChange(client, userId, `Removed a note\n${quote(removed.text, 1500)}`);
 
-  return `Removed note: ${removed.text}`;
+  return `Removed note: ${preview(removed.text, 1500)}`;
+}
+
+// Splits long output into message-sized pieces
+function pages(lines, max = 1800) {
+  const out = [''];
+
+  for (const line of lines) {
+    const last = out.length - 1;
+
+    if (out[last] && out[last].length + line.length + 1 > max) out.push(line);
+    else out[last] += `${out[last] ? '\n' : ''}${line}`;
+  }
+
+  return out;
 }
 
 function listNotes() {
   const { notes } = ai.loadSettings();
 
-  if (!notes.length) return 'There are no staff notes yet.';
+  if (!notes.length) return ['There are no staff notes yet.'];
 
-  return [
+  return pages([
     '# AI Notes',
-    '',
-    ...notes.map((note, index) => `**${index + 1}.** ${note.text} (<@${note.by}>)`),
-  ].join('\n');
+    '-# Use note view <number> to read a whole note.',
+    ...notes.map((note, index) => `**${index + 1}.** ${preview(note.text.replace(/\s+/g, ' '), 150)} (<@${note.by}>)`),
+  ]);
+}
+
+function viewNote(number) {
+  const note = ai.loadSettings().notes[number - 1];
+
+  if (!note) return ['There is no note with that number. Use the list command to see them.'];
+
+  // Break very long lines so each page stays within Discord's limit
+  const lines = note.text.split('\n').flatMap((line) => line.match(/.{1,1700}/g) ?? ['']);
+
+  return pages([`**Note #${number}** (added by <@${note.by}>)`, ...lines]);
 }
 
 // Posts an AI response in the ticket the command was used in
@@ -153,8 +221,25 @@ async function postHere(channelId, channel, userId) {
   return result.ok ? 'AI response posted.' : `Could not post an AI response: ${result.reason}.`;
 }
 
+// Brings the AI back into the ticket without starting the conversation over
+async function resumeHere(client, channel, userId) {
+  const ticket = findByChannel(loadTickets(), channel.id);
+
+  if (!ticket) return 'Use this command inside an open ticket.';
+
+  const result = await ai.resume(channel, ticket.id);
+
+  if (!result.ok) return `Could not resume the AI: ${result.reason}.`;
+
+  await logChange(client, userId, `Resumed the AI in <#${channel.id}>`);
+
+  return result.answering
+    ? 'The AI is back and is answering the last message.'
+    : 'The AI is back and will answer the next message.';
+}
+
 // ==========================================
-// BUTTONS ON THE AI MESSAGE
+// BUTTONS ON THE AI MESSAGES
 // ==========================================
 
 // Information and Disclaimer: anyone who can see the ticket can read them (shown privately)
@@ -162,7 +247,7 @@ const info = (interaction) => reply(interaction, ai.infoText());
 
 const disclaimer = (interaction) => reply(interaction, ai.disclaimerText());
 
-// Escalate and This Solved It: the person who opened the ticket or staff only
+// Everything else: the person who opened the ticket or staff only
 function withAiTicket(handler) {
   return async (interaction) => {
     const tickets = loadTickets();
@@ -177,16 +262,38 @@ function withAiTicket(handler) {
       return reply(interaction, 'Only the person who opened this ticket or staff can use this button.');
     }
 
-    if (!ticket.ai?.text) {
-      return reply(interaction, 'I could not find the AI response for this ticket.');
-    }
+    ai.registerListener(interaction.client);
 
     return handler(interaction, ticket);
   };
 }
 
+// Stops double clicks from running the same thing twice
+const busy = new Set();
+
+const once = (handler) => async (interaction, ticket) => {
+  const key = `${interaction.customId}:${ticket.id}`;
+
+  if (busy.has(key)) return reply(interaction, 'Already working on that.');
+
+  busy.add(key);
+
+  try {
+    return await handler(interaction, ticket);
+  } finally {
+    busy.delete(key);
+  }
+};
+
+// Updates the clicked message with its own text, or just acknowledges the click
+function updateClicked(interaction, ticket, options) {
+  const container = ai.renderMessage(ticket, interaction.message.id, options);
+
+  return container ? interaction.update(editPayload(container)) : interaction.deferUpdate();
+}
+
 const escalate = withAiTicket(async (interaction, ticket) => {
-  if (ticket.ai.escalated) {
+  if (ticket.ai?.escalated) {
     return reply(interaction, 'Staff have already been pinged for this ticket.');
   }
 
@@ -196,9 +303,7 @@ const escalate = withAiTicket(async (interaction, ticket) => {
     escalatedAt: Math.floor(Date.now() / 1000),
   });
 
-  await interaction.update(
-    editPayload(ai.aiContainer(ticket.ai.text, { escalatedBy: interaction.user.id }))
-  );
+  await updateClicked(interaction, ticket, { escalatedBy: interaction.user.id });
 
   const roleIds = types[ticket.type]?.roleIds ?? [];
   const pings = roleIds.map((id) => `<@&${id}>`).join(' ');
@@ -221,10 +326,8 @@ const escalate = withAiTicket(async (interaction, ticket) => {
 });
 
 // Closes the ticket and logs it like any other close, marked as resolved by the AI
-const solved = withAiTicket(async (interaction, ticket) => {
-  await interaction.update(
-    editPayload(ai.aiContainer(ticket.ai.text, { solvedBy: interaction.user.id }))
-  );
+const solved = withAiTicket(once(async (interaction, ticket) => {
+  await updateClicked(interaction, ticket, { solvedBy: interaction.user.id });
 
   await interaction.channel.send(
     payload(
@@ -237,7 +340,7 @@ const solved = withAiTicket(async (interaction, ticket) => {
   await ai.logAi(interaction.client, 'Ticket Resolved by AI', [
     ...ai.ticketFields(ticket),
     f('Confirmed by', mention(interaction.user.id)),
-    f('Escalated first', ticket.ai.escalated ? 'Yes' : 'No'),
+    f('Escalated first', ticket.ai?.escalated ? 'Yes' : 'No'),
     f('Time', t(Date.now())),
   ]);
 
@@ -245,7 +348,49 @@ const solved = withAiTicket(async (interaction, ticket) => {
     aiResolved: true,
     aiConfirmedBy: interaction.user.id,
   });
-});
+}));
+
+// Shows the rest of a reply that was cut off
+const continueReply = withAiTicket(once(async (interaction, ticket) => {
+  if (!ticket.ai?.more?.[interaction.message.id]) {
+    return reply(interaction, 'There is nothing more to show for this reply.');
+  }
+
+  // Take the Continue button off first
+  const { escalated, autoEscalated, escalatedBy } = ticket.ai;
+  const status = !escalated ? {} : autoEscalated ? { autoEscalated: true } : { escalatedBy };
+
+  await updateClicked(interaction, ticket, { more: false, ...status });
+
+  try {
+    await ai.continueResponse(interaction.channel, ticket.id, interaction.message.id);
+  } catch (error) {
+    console.error('[ai] Could not continue the reply:', error.message);
+
+    const container = ai.renderMessage(ticket, interaction.message.id);
+    if (container) await interaction.message.edit(editPayload(container)).catch(() => null);
+
+    return interaction.followUp(payload(notice('That did not work. Please try Continue again in a minute.'), { ephemeral: true }));
+  }
+
+  return undefined;
+}));
+
+// Tries again after a failed request
+const retry = withAiTicket(once(async (interaction, ticket) => {
+  if (ticket.aiOptOut || ticket.ai?.escalated || ticket.ai?.staffJoined || (ticket.claimedBy && !ticket.ai?.resumed)) {
+    return reply(interaction, 'The AI has stepped back from this ticket. Staff can bring it back with /ai resume.');
+  }
+
+  await interaction.deferUpdate();
+  await interaction.message.delete().catch(() => null);
+
+  if (!ticket.ai?.messageId) {
+    return ai.postResponse(interaction.channel, ticket.id);
+  }
+
+  return ai.answerPending(interaction.channel, ticket.id, { force: true });
+}));
 
 // ==========================================
 // COMMAND
@@ -261,8 +406,10 @@ const PREFIX_USAGE =
   '`>ai type <general|highrank|directives|internalaffairs> <on|off>`\n' +
   '`>ai note add <text>`\n' +
   '`>ai note remove <number>`\n' +
+  '`>ai note view <number>`\n' +
   '`>ai note list`\n' +
-  '`>ai post` (inside a ticket)';
+  '`>ai post` (inside a ticket, starts over)\n' +
+  '`>ai resume` (inside a ticket, carries on)';
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -309,6 +456,10 @@ module.exports = {
       sub.setName('post').setDescription('Post an AI response in this ticket')
     )
 
+    .addSubcommand((sub) =>
+      sub.setName('resume').setDescription('Bring the AI back into this ticket and carry on')
+    )
+
     .addSubcommandGroup((group) =>
       group
         .setName('note')
@@ -316,19 +467,29 @@ module.exports = {
         .addSubcommand((sub) =>
           sub
             .setName('add')
-            .setDescription('Add a note')
+            .setDescription('Add a note (type it or attach a .txt file)')
             .addStringOption((option) =>
               option
                 .setName('text')
                 .setDescription('What the AI should know')
-                .setMaxLength(500)
-                .setRequired(true)
+                .setMaxLength(MAX_NOTE_LENGTH)
+            )
+            .addAttachmentOption((option) =>
+              option.setName('file').setDescription('A .txt or .md file')
             )
         )
         .addSubcommand((sub) =>
           sub
             .setName('remove')
             .setDescription('Remove a note')
+            .addIntegerOption((option) =>
+              option.setName('number').setDescription('Note number').setMinValue(1).setRequired(true)
+            )
+        )
+        .addSubcommand((sub) =>
+          sub
+            .setName('view')
+            .setDescription('Read one note in full')
             .addIntegerOption((option) =>
               option.setName('number').setDescription('Note number').setMinValue(1).setRequired(true)
             )
@@ -359,7 +520,17 @@ module.exports = {
 
     if (group === 'note') {
       if (sub === 'add') {
-        return reply(interaction, await addNote(client, userId, interaction.options.getString('text')));
+        // Reading a file can take longer than Discord's 3 seconds
+        await interaction.deferReply({ flags: 64 });
+
+        const result = await addNote(
+          client,
+          userId,
+          interaction.options.getString('text'),
+          interaction.options.getAttachment('file')
+        );
+
+        return interaction.editReply(editPayload(notice(result)));
       }
 
       if (sub === 'remove') {
@@ -369,7 +540,22 @@ module.exports = {
         );
       }
 
-      return reply(interaction, listNotes());
+      const [first, ...others] =
+        sub === 'view' ? viewNote(interaction.options.getInteger('number')) : listNotes();
+
+      await reply(interaction, first);
+
+      for (const page of others) {
+        await interaction.followUp(payload(notice(page), { ephemeral: true }));
+      }
+
+      return undefined;
+    }
+
+    if (sub === 'resume') {
+      await interaction.deferReply({ flags: 64 });
+
+      return interaction.editReply(editPayload(notice(await resumeHere(client, interaction.channel, userId))));
     }
 
     if (sub === 'status') return reply(interaction, statusText());
@@ -446,19 +632,26 @@ module.exports = {
         const text = rest.slice(sub.length).trim().slice((action ?? '').length).trim();
 
         if (action === 'add') {
-          return msgReply(
-            message,
-            text ? await addNote(client, userId, text) : 'Usage: `>ai note add <text>`'
-          );
+          return msgReply(message, await addNote(client, userId, text, message.attachments.first()));
         }
 
         if (action === 'remove') {
           return msgReply(message, await removeNote(client, userId, Number.parseInt(text, 10)));
         }
 
-        if (action === 'list') return msgReply(message, listNotes());
+        if (action === 'list' || action === 'view') {
+          const list = action === 'view' ? viewNote(Number.parseInt(text, 10)) : listNotes();
+
+          for (const page of list) await msgReply(message, page);
+
+          return undefined;
+        }
 
         return msgReply(message, PREFIX_USAGE);
+      }
+
+      if (sub === 'resume') {
+        return msgReply(message, await resumeHere(client, message.channel, userId));
       }
 
       if (sub === 'post') {
@@ -474,5 +667,7 @@ module.exports = {
     ai_info: info,
     ai_disclaimer: disclaimer,
     ai_solved: solved,
+    ai_continue: continueReply,
+    ai_retry: retry,
   },
 };
