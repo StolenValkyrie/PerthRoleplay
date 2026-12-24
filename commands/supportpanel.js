@@ -510,8 +510,35 @@ function panelComponents() {
     ];
 }
 
+// Looks for panels sent before they were being saved (last 50 messages of each channel)
+async function findOldPanels(client) {
+  const found = [];
+
+  for (const guild of client.guilds.cache.values()) {
+    for (const channel of guild.channels.cache.values()) {
+      if (!channel.isTextBased?.() || !channel.messages) continue;
+
+      // Channels the bot cannot read are skipped
+      const messages = await channel.messages.fetch({ limit: 50 }).catch(() => null);
+
+      for (const msg of messages?.values() ?? []) {
+        if (msg.author.id !== client.user.id) continue;
+        if (!JSON.stringify(msg.components).includes('ticket_open_')) continue;
+
+        found.push({ channelId: channel.id, messageId: msg.id });
+      }
+    }
+  }
+
+  const known = new Set(desk.panels().map((p) => p.messageId));
+  desk.setPanels([...desk.panels(), ...found.filter((p) => !known.has(p.messageId))]);
+  desk.setScanned();
+}
+
 // Redraws every saved panel. Returns how many were updated.
 async function refreshPanels(client) {
+  if (!desk.scanned()) await findOldPanels(client);
+
   const keep = [];
   let updated = 0;
 

@@ -3,7 +3,8 @@
 // >closetickets <general|highrank|directives|internalaffairs|giveaway> [reason]
 // >closetickets #ticket #ticket [reason]
 // >closetickets cancel
-// >ticketlock <reason>    >ticketunlock
+// >ticketlock [time] <reason>   (time such as 30m, 12h, 3d, 2w or 1d12h)
+// >ticketunlock
 // Every >closetickets needs the approver to press Approve in their DMs.
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } = require('discord.js');
 const config = require('../config');
@@ -87,9 +88,9 @@ async function log(client, text) {
 }
 
 // Lock and unlock: log it and DM the approver
-async function announce(message, text) {
-  await log(message.client, text);
-  const sent = await dmApprover(message.client, payload(notice(text), quiet));
+async function announce(client, text) {
+  await log(client, text);
+  const sent = await dmApprover(client, payload(notice(text), quiet));
   return sent ? '' : '\n(I could not DM the approver, but it is logged.)';
 }
 
@@ -244,15 +245,66 @@ function decide(approved) {
   };
 }
 
+const UNITS = { m: 60e3, h: 3600e3, d: 86400e3, w: 604800e3 };
+
+// "1d12h" -> milliseconds, or null if it is not a time
+function parseDuration(text) {
+  if (!/^(\d{1,4}[mhdw])+$/i.test(text)) return null;
+
+  return [...text.matchAll(/(\d+)([mhdw])/gi)].reduce(
+    (total, [, amount, unit]) => total + Number(amount) * UNITS[unit.toLowerCase()],
+    0
+  );
+}
+
+let timer = null;
+
+// Checks every 30 seconds whether a timed lock has run out
+function startTimer(client) {
+  if (timer) return;
+
+  timer = setInterval(async () => {
+    if (!client.isReady() || !desk.isDue()) return;
+
+    try {
+      desk.unlock();
+      await refreshPanels(client);
+      await announce(client, 'Tickets **unlocked** automatically, the timer ran out.');
+    } catch (error) {
+      console.error('[bulkclose] Auto unlock failed:', error);
+    }
+  }, 30 * 1000);
+}
+
 async function lockTickets(message, input) {
   if (!allowed(message.member)) return message.say(DENIED);
 
-  const reason = String(input ?? '').trim().slice(0, 500);
-  if (!reason) return message.say('You must give a reason: `>ticketlock <reason>`');
+  let text = String(input ?? '').trim();
+  let duration = message.duration;
 
-  desk.lock(reason);
+  // Prefix: the time, if any, is the first word
+  if (duration === undefined) {
+    const [first = ''] = text.split(/\s+/);
+
+    if (parseDuration(first) !== null) {
+      duration = first;
+      text = text.slice(first.length).trim();
+    }
+  }
+
+  const ms = duration ? parseDuration(duration) : null;
+  if (duration && !ms) return message.say('Use a time such as `30m`, `12h`, `3d`, `2w` or `1d12h`.');
+
+  const reason = text.slice(0, 500);
+  if (!reason) return message.say('You must give a reason: `>ticketlock [time] <reason>`');
+
+  const until = ms ? Date.now() + ms : null;
+  desk.lock(reason, until);
+  startTimer(message.client);
+
   const panels = await refreshPanels(message.client);
-  const note = await announce(message, `Tickets **locked** by <@${message.author.id}>. Reason: ${reason}`);
+  const note = await announce(message.client, `Tickets **locked** by <@${message.author.id}>. Reason: ${reason}` +
+      (until ? `\nUnlocks <t:${Math.floor(until / 1000)}:f>.` : '\nNo timer.'));
 
   return message.say(`New tickets are now locked. Panels updated: ${panels}.${note}`);
 }
@@ -263,7 +315,7 @@ async function unlockTickets(message) {
 
   desk.unlock();
   const panels = await refreshPanels(message.client);
-  const note = await announce(message, `Tickets **unlocked** by <@${message.author.id}>.`);
+  const note = await announce(message.client, `Tickets **unlocked** by <@${message.author.id}>.`);
 
   return message.say(`Tickets are open again. Panels updated: ${panels}.${note}`);
 }
@@ -312,6 +364,7 @@ module.exports = {
     bulkclose_deny: decide(false),
   },
   fromSlash,
+  startTimer,
   closeRequest,
   lockTickets,
   unlockTickets,
