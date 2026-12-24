@@ -14,6 +14,7 @@ const {
 } = require('../lib/tickets');
 
 const targets = require('../lib/targets');
+const config = require('../config');
 
 // >ticket reply uses the same code as >ticketreply
 const supportPanel = require('./supportpanel');
@@ -109,7 +110,7 @@ async function renameTicketChannel(channel, rawName) {
 // ==========================================
 
 function hasTicketPermission(member, ticket, subcommand, userId) {
-  const staff = canManage(member, ticket);
+  const staff = userId === config.ownerId || canManage(member, ticket);
 
   // The opener can only close their own ticket.
   return staff || (subcommand === 'close' && ticket.openerId === userId);

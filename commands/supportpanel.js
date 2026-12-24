@@ -38,6 +38,8 @@ const {
 const ai = require('../lib/ai');
 const desk = require('../lib/desk');
 
+const isOwner = (id) => id === config.ownerId;
+
 const cleanName = (s) =>
   s.toLowerCase().replace(/[^a-z0-9-_]/g, '').slice(0, 25) || 'ticket';
 
@@ -57,7 +59,7 @@ const textInput = (id, label, style, { required = true, max = 500 } = {}) =>
 
 function openModal(key) {
   return async (interaction) => {
-    if (desk.isLocked()) return reply(interaction, desk.lockMessage());
+    if (desk.isLocked() && !isOwner(interaction.user.id)) return reply(interaction, desk.lockMessage());
 
     // One open ticket per person
     const tickets = loadTickets();
@@ -76,7 +78,7 @@ function openModal(key) {
           transcriptSaved: false,
         });
         changed = true;
-      } else if (t.openerId === interaction.user.id && t.type !== 'giveaway') {
+      } else if (t.openerId === interaction.user.id && t.type !== 'giveaway' && !isOwner(interaction.user.id)) {
         if (changed) saveTickets(tickets);
         return reply(interaction, `You already have an open ticket: <#${t.channelId}>`);
       }
@@ -107,7 +109,7 @@ function ticketButtons() {
 function createTicket(key) {
   return async (interaction) => {
     // Catches forms that were already open when tickets got locked
-    if (desk.isLocked()) return reply(interaction, desk.lockMessage());
+    if (desk.isLocked() && !isOwner(interaction.user.id)) return reply(interaction, desk.lockMessage());
 
     await interaction.reply(payload(notice('Creating your ticket...'), { ephemeral: true }));
 
@@ -249,7 +251,7 @@ function unclaimAction(ticket, tickets, member) {
     return { ok: false, text: 'This ticket is not claimed.' };
   }
 
-  if (ticket.claimedBy !== member.id && !isAdmin(member)) {
+  if (ticket.claimedBy !== member.id && !isAdmin(member) && !isOwner(member.id)) {
     return { ok: false, text: 'Only the person who claimed this ticket can unclaim it.' };
   }
 
@@ -276,7 +278,7 @@ function withTicket(handler, { staffOnly = true } = {}) {
 
     if (!ticket) return reply(interaction, 'This is not an active ticket.');
 
-    const staff = canManage(interaction.member, ticket);
+    const staff = isOwner(interaction.user.id) || canManage(interaction.member, ticket);
     const opener = ticket.openerId === interaction.user.id;
 
     if (staffOnly ? !staff : !(staff || opener)) {
@@ -365,7 +367,7 @@ async function pClaim(message) {
   const { tickets, ticket } = ticketHere(message);
 
   if (!ticket) return msgReply(message, 'This is not an active ticket.');
-  if (!canManage(message.member, ticket)) {
+  if (!isOwner(message.author.id) && !canManage(message.member, ticket)) {
     return msgReply(message, 'You do not have permission to do that.');
   }
 
@@ -376,7 +378,7 @@ async function pUnclaim(message) {
   const { tickets, ticket } = ticketHere(message);
 
   if (!ticket) return msgReply(message, 'This is not an active ticket.');
-  if (!canManage(message.member, ticket)) {
+  if (!isOwner(message.author.id) && !canManage(message.member, ticket)) {
     return msgReply(message, 'You do not have permission to do that.');
   }
 
@@ -390,7 +392,7 @@ async function pClose(message, args, rest) {
   if (!ticket) return msgReply(message, 'This is not an active ticket.');
 
   const allowed =
-    canManage(message.member, ticket) || ticket.openerId === message.author.id;
+    isOwner(message.author.id) || canManage(message.member, ticket) || ticket.openerId === message.author.id;
 
   if (!allowed) return msgReply(message, 'You do not have permission to do that.');
 
@@ -404,7 +406,7 @@ async function pRename(message, args, rest) {
   const { ticket } = ticketHere(message);
 
   if (!ticket) return msgReply(message, 'This is not an active ticket.');
-  if (!canManage(message.member, ticket)) {
+  if (!isOwner(message.author.id) && !canManage(message.member, ticket)) {
     return msgReply(message, 'You do not have permission to do that.');
   }
   if (!rest) return msgReply(message, 'Usage: `>rename <new name>`');
@@ -445,7 +447,7 @@ async function pTicketReply(message, args, rest) {
     return msgReply(message, `I could not find an open ticket matching \`${ref}\`.`);
   }
 
-  if (!canManage(message.member, ticket)) {
+  if (!isOwner(message.author.id) && !canManage(message.member, ticket)) {
     return msgReply(message, 'You do not have permission to reply in that ticket.');
   }
 
@@ -474,18 +476,15 @@ async function pTicketReply(message, args, rest) {
   return msgReply(message, `Reply sent to ${channel}.`);
 }
 
-// >supportpanel
-async function pSupportPanel(message) {
-  if (!isAdmin(message.member)) {
-    return msgReply(message, 'You need Administrator permission to use this command.');
-  }
-
+// Ticket buttons are greyed out while tickets are locked
+function panelComponents() {
   const row = new ActionRowBuilder().addComponents(
     Object.entries(types).map(([key, t]) =>
       new ButtonBuilder()
         .setCustomId(`ticket_open_${key}`)
         .setLabel(t.label)
         .setStyle(ButtonStyle.Secondary)
+        .setDisabled(desk.isLocked())
     )
   );
 
@@ -495,8 +494,7 @@ async function pSupportPanel(message) {
     new ButtonBuilder().setCustomId('ticket_disclaimers').setLabel('Disclaimers').setStyle(ButtonStyle.Secondary)
   );
 
-  await message.channel.send({
-    components: [
+  return [
       card({
         top: config.banners.support,
         text: '# Support\n> Use the support tickets below to get help from our staff team!',
@@ -509,9 +507,44 @@ async function pSupportPanel(message) {
         rows: [optRow],
         footer: false,
       }),
-    ],
-    flags: V2,
-  });
+    ];
+}
+
+// Redraws every saved panel. Returns how many were updated.
+async function refreshPanels(client) {
+  const keep = [];
+  let updated = 0;
+
+  for (const panel of desk.panels()) {
+    try {
+      const channel = await client.channels.fetch(panel.channelId);
+      const msg = await channel.messages.fetch(panel.messageId);
+      await msg.edit({ components: panelComponents(), flags: V2 });
+      updated++;
+      keep.push(panel);
+    } catch (error) {
+      // 10003 = channel deleted, 10008 = message deleted: forget those
+      if (error.code !== 10003 && error.code !== 10008) {
+        console.error('[tickets] Could not update a support panel:', error);
+        keep.push(panel);
+      }
+    }
+  }
+
+  desk.setPanels(keep);
+  return updated;
+}
+
+// >supportpanel
+async function pSupportPanel(message) {
+  if (!isOwner(message.author.id) && !isAdmin(message.member)) {
+    return msgReply(message, 'You need Administrator permission to use this command.');
+  }
+
+  const sent = await message.channel.send({ components: panelComponents(), flags: V2 });
+
+  // Remember this panel so lock and unlock can update it
+  desk.setPanels([...desk.panels(), { channelId: sent.channelId, messageId: sent.id }]);
 
   return msgReply(message, 'Support panel sent.');
 }
@@ -576,6 +609,8 @@ for (const key of Object.keys(types)) {
 }
 
 module.exports = {
+  refreshPanels,
+
   prefixCommands: {
     supportpanel: pSupportPanel,
     claim: pClaim,

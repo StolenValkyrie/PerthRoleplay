@@ -10,6 +10,7 @@ const config = require('../config');
 const { SEP, build, notice, payload, editPayload, reply, msgReply } = require('../lib/helpers');
 const { types, loadTickets, closeTicket, ctxFromMessage } = require('../lib/tickets');
 const desk = require('../lib/desk');
+const { refreshPanels } = require('./supportpanel');
 
 const APPROVAL_MS = 30 * 60 * 1000;
 const pending = new Map(); // DM message id -> request
@@ -17,6 +18,7 @@ let running = false;
 
 // Only the roles in config count. Administrator alone is NOT enough.
 const allowed = (member) =>
+  member.id === config.ownerId ||
   (config.tickets.bulkCloseRoleIds ?? []).some((id) => member.roles.cache.has(id));
 
 const DENIED = 'Only the High Ranking Team can use this command.';
@@ -154,6 +156,18 @@ async function closeRequest(message, input) {
   if (!result.list.length) return message.say('There are no open tickets matching that.');
 
   const reason = (result.reason || 'Bulk close').slice(0, 500);
+
+  // The owner does not need approval
+  if (message.author.id === config.ownerId) {
+    const ids = result.list.map((t) => t.channelId);
+
+    await message.say(`Closing ${ids.length} ticket(s), saving transcripts...`);
+    const outcome = await run(message, ids, reason);
+    await log(message.client, `Bulk close by <@${message.author.id}>. Reason: ${reason}. ${outcome}`);
+
+    // The command channel may have been one of the closed tickets
+    return message.notify(outcome).catch(() => null);
+  }
   const shown = result.list.slice(0, 20).map((t) => `${t.id} (<#${t.channelId}>)`).join(', ');
   const more = result.list.length > 20 ? ` and ${result.list.length - 20} more` : '';
 
@@ -237,9 +251,10 @@ async function lockTickets(message, input) {
   if (!reason) return message.say('You must give a reason: `>ticketlock <reason>`');
 
   desk.lock(reason);
+  const panels = await refreshPanels(message.client);
   const note = await announce(message, `Tickets **locked** by <@${message.author.id}>. Reason: ${reason}`);
 
-  return message.say(`New tickets are now locked.${note}`);
+  return message.say(`New tickets are now locked. Panels updated: ${panels}.${note}`);
 }
 
 async function unlockTickets(message) {
@@ -247,9 +262,10 @@ async function unlockTickets(message) {
   if (!desk.isLocked()) return message.say('Tickets are not locked.');
 
   desk.unlock();
+  const panels = await refreshPanels(message.client);
   const note = await announce(message, `Tickets **unlocked** by <@${message.author.id}>.`);
 
-  return message.say(`Tickets are open again.${note}`);
+  return message.say(`Tickets are open again. Panels updated: ${panels}.${note}`);
 }
 
 // ==========================================

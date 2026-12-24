@@ -6,6 +6,9 @@ module.exports = {
   // Prefix for prefix commands (>ticket, >claim, >ticketreply ...)
   prefix: '>',
 
+  // Bot owner: passes every permission check in the ticket commands
+  ownerId: '1347447934597464089',
+
   // Footer shown at the very bottom of containers
   footerImage: 'https://cdn.phototourl.com/member/2026-12-15-a8af62c9-f0a9-4df0-b918-391dea3bbfc5.png',
 
@@ -278,7 +281,7 @@ module.exports = {
   // ==========================================
   ai: {
     // true stops all automatic AI replies, even if /ai power is on. Set to false to bring it back.
-    paused: false,
+    paused: true,
 
     // Master switch (/ai power overrides this without editing the file)
     enabled: true,
