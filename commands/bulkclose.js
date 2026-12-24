@@ -5,7 +5,7 @@
 // >closetickets cancel
 // >ticketlock <reason>    >ticketunlock
 // Every >closetickets needs the approver to press Approve in their DMs.
-const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } = require('discord.js');
 const config = require('../config');
 const { SEP, build, notice, payload, editPayload, reply, msgReply } = require('../lib/helpers');
 const { types, loadTickets, closeTicket, ctxFromMessage } = require('../lib/tickets');
@@ -134,20 +134,24 @@ const forget = (userId) => {
   }
 };
 
-async function pCloseTickets(message, args, rest) {
-  if (!allowed(message.member)) return msgReply(message, DENIED);
+async function closeRequest(message, input) {
+  if (!allowed(message.member)) return message.say(DENIED);
 
-  const input = String(rest ?? '').trim();
-  if (!input) return msgReply(message, USAGE);
+  if (!input) return message.say(USAGE);
 
   if (input.toLowerCase() === 'cancel') {
     forget(message.author.id);
-    return msgReply(message, 'Your request has been cancelled.');
+    return message.say('Your request has been cancelled.');
   }
 
   const result = select(message.guild, input);
-  if (result.error) return msgReply(message, result.error);
-  if (!result.list.length) return msgReply(message, 'There are no open tickets matching that.');
+  // Slash keeps the reason separate, so leftover words there mean a mistyped ticket
+  if (message.slashReason !== undefined && !result.error) {
+    if (result.reason) return message.say(`I did not recognise: ${result.reason}`);
+    result.reason = message.slashReason;
+  }
+  if (result.error) return message.say(result.error);
+  if (!result.list.length) return message.say('There are no open tickets matching that.');
 
   const reason = (result.reason || 'Bulk close').slice(0, 500);
   const shown = result.list.slice(0, 20).map((t) => `${t.id} (<#${t.channelId}>)`).join(', ');
@@ -171,7 +175,7 @@ async function pCloseTickets(message, args, rest) {
     )
   );
 
-  if (!dm) return msgReply(message, 'I could not DM the approver, so nothing will be closed.');
+  if (!dm) return message.say('I could not DM the approver, so nothing will be closed.');
 
   forget(message.author.id); // a newer request replaces the old one
   pending.set(dm.id, {
@@ -183,7 +187,7 @@ async function pCloseTickets(message, args, rest) {
 
   await log(message.client, `<@${message.author.id}> asked to close ${result.list.length} ticket(s). Reason: ${reason}`);
 
-  return msgReply(message, 'Sent for approval. Nothing closes until it is approved.');
+  return message.say('Sent for approval. Nothing closes until it is approved.');
 }
 
 function decide(approved) {
@@ -222,40 +226,77 @@ function decide(approved) {
     await log(message.client, `Bulk close by ${who} ${approved ? 'approved' : 'denied'}. ${outcome}`);
 
     // The command channel may have been one of the closed tickets
-    return msgReply(message, outcome).catch(() => null);
+    return message.notify(outcome).catch(() => null);
   };
 }
 
-async function pTicketLock(message, args, rest) {
-  if (!allowed(message.member)) return msgReply(message, DENIED);
+async function lockTickets(message, input) {
+  if (!allowed(message.member)) return message.say(DENIED);
 
-  const reason = String(rest ?? '').trim().slice(0, 500);
-  if (!reason) return msgReply(message, 'You must give a reason: `>ticketlock <reason>`');
+  const reason = String(input ?? '').trim().slice(0, 500);
+  if (!reason) return message.say('You must give a reason: `>ticketlock <reason>`');
 
   desk.lock(reason);
   const note = await announce(message, `Tickets **locked** by <@${message.author.id}>. Reason: ${reason}`);
 
-  return msgReply(message, `New tickets are now locked.${note}`);
+  return message.say(`New tickets are now locked.${note}`);
 }
 
-async function pTicketUnlock(message) {
-  if (!allowed(message.member)) return msgReply(message, DENIED);
-  if (!desk.isLocked()) return msgReply(message, 'Tickets are not locked.');
+async function unlockTickets(message) {
+  if (!allowed(message.member)) return message.say(DENIED);
+  if (!desk.isLocked()) return message.say('Tickets are not locked.');
 
   desk.unlock();
   const note = await announce(message, `Tickets **unlocked** by <@${message.author.id}>.`);
 
-  return msgReply(message, `Tickets are open again.${note}`);
+  return message.say(`Tickets are open again.${note}`);
+}
+
+// ==========================================
+// PREFIX AND SLASH ENTRY POINTS
+// ==========================================
+
+function fromPrefix(message) {
+  const say = (text) => msgReply(message, text);
+  const { author, member, guild, client, channel } = message;
+  return { author, member, guild, client, channel, say, notify: say };
+}
+
+// Runs one of the functions above for a slash command
+async function fromSlash(interaction, action, input, extra = {}) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+  const { user, member, guild, client, channel } = interaction;
+
+  return action(
+    {
+      author: user,
+      member,
+      guild,
+      client,
+      channel,
+      say: (text) => interaction.editReply(editPayload(notice(text))),
+      // Approval can take longer than a slash reply stays editable, so post in the channel
+      notify: (text) =>
+        channel.send(payload(notice(`<@${user.id}> ${text}`), { allowedMentions: { users: [user.id] } })),
+      ...extra,
+    },
+    input
+  );
 }
 
 module.exports = {
   prefixCommands: {
-    closetickets: pCloseTickets,
-    ticketlock: pTicketLock,
-    ticketunlock: pTicketUnlock,
+    closetickets: (message, args, rest) => closeRequest(fromPrefix(message), String(rest ?? '').trim()),
+    ticketlock: (message, args, rest) => lockTickets(fromPrefix(message), rest),
+    ticketunlock: (message) => unlockTickets(fromPrefix(message)),
   },
   buttons: {
     bulkclose_approve: decide(true),
     bulkclose_deny: decide(false),
   },
+  fromSlash,
+  closeRequest,
+  lockTickets,
+  unlockTickets,
 };
