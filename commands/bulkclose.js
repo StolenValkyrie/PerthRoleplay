@@ -1,0 +1,261 @@
+// commands/bulkclose.js
+// >closetickets all [reason]
+// >closetickets <general|highrank|directives|internalaffairs|giveaway> [reason]
+// >closetickets #ticket #ticket [reason]
+// >closetickets cancel
+// >ticketlock <reason>    >ticketunlock
+// Every >closetickets needs the approver to press Approve in their DMs.
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const config = require('../config');
+const { SEP, build, notice, payload, editPayload, reply, msgReply } = require('../lib/helpers');
+const { types, loadTickets, closeTicket, ctxFromMessage } = require('../lib/tickets');
+const desk = require('../lib/desk');
+
+const APPROVAL_MS = 30 * 60 * 1000;
+const pending = new Map(); // DM message id -> request
+let running = false;
+
+// Only the roles in config count. Administrator alone is NOT enough.
+const allowed = (member) =>
+  (config.tickets.bulkCloseRoleIds ?? []).some((id) => member.roles.cache.has(id));
+
+const DENIED = 'Only the High Ranking Team can use this command.';
+
+const USAGE =
+  'Usage:\n' +
+  '`>closetickets all [reason]`\n' +
+  '`>closetickets <type> [reason]` (' + [...Object.keys(types), 'giveaway'].join(', ') + ')\n' +
+  '`>closetickets #ticket #ticket [reason]` (channel, channel ID or ticket ID)';
+
+// Open tickets whose channel still exists
+const openTickets = (guild) =>
+  Object.values(loadTickets()).filter(
+    (t) => t.status === 'open' && guild.channels.cache.has(t.channelId)
+  );
+
+function select(guild, input) {
+  const words = input.split(/\s+/);
+  const first = words[0].toLowerCase();
+  const open = openTickets(guild);
+
+  if (first === 'all' || first === 'giveaway' || Object.hasOwn(types, first)) {
+    return {
+      list: first === 'all' ? open : open.filter((t) => t.type === first),
+      reason: words.slice(1).join(' '),
+    };
+  }
+
+  const picked = new Set();
+  let i = 0;
+
+  for (; i < words.length; i++) {
+    const ref = words[i].replace(/[<#>,]/g, '').toLowerCase();
+    const ticket = open.find((t) => t.channelId === ref || t.id.toLowerCase() === ref);
+
+    if (ticket) picked.add(ticket);
+    else if (/^<#\d+>,?$|^\d{17,20},?$/.test(words[i])) return { error: `${words[i]} is not an open ticket.` };
+    else break; // the rest is the reason
+  }
+
+  if (!picked.size) return { error: USAGE };
+
+  return { list: [...picked], reason: words.slice(i).join(' ') };
+}
+
+const quiet = { allowedMentions: { parse: [] } };
+
+// DMs the approver. Returns the sent message, or null if the DM could not be delivered.
+async function dmApprover(client, content) {
+  try {
+    const user = await client.users.fetch(config.tickets.approverId);
+    return await user.send(content);
+  } catch (error) {
+    console.error('[bulkclose] Could not DM the approver:', error);
+    return null;
+  }
+}
+
+async function log(client, text) {
+  try {
+    const channel = await client.channels.fetch(config.tickets.logChannelId);
+    await channel.send(payload(notice(text), quiet));
+  } catch (error) {
+    console.error('[bulkclose] Could not write to the ticket log:', error);
+  }
+}
+
+// Lock and unlock: log it and DM the approver
+async function announce(message, text) {
+  await log(message.client, text);
+  const sent = await dmApprover(message.client, payload(notice(text), quiet));
+  return sent ? '' : '\n(I could not DM the approver, but it is logged.)';
+}
+
+async function run(message, ids, reason) {
+  let done = 0;
+  const failed = [];
+
+  // If the command was typed inside a ticket, close that one last
+  const ordered = [...ids].sort((a, b) => (a === message.channel.id) - (b === message.channel.id));
+
+  for (const channelId of ordered) {
+    const ticket = openTickets(message.guild).find((t) => t.channelId === channelId);
+    if (!ticket) continue; // closed by someone else in the meantime
+
+    const channel = message.guild.channels.cache.get(channelId);
+
+    // Make closeTicket act on the TICKET channel, not the one the command was typed in
+    const fake = {
+      author: message.author,
+      member: message.member,
+      guild: message.guild,
+      client: message.client,
+      channel,
+      channelId,
+      reply: (options) => channel.send(options),
+      delete: async () => null,
+    };
+
+    try {
+      await closeTicket(ctxFromMessage(fake), ticket, reason);
+      done++;
+    } catch (error) {
+      console.error(`[bulkclose] Could not close ${ticket.id}:`, error);
+      failed.push(ticket.id);
+    }
+  }
+
+  return `Processed ${done} ticket(s).` + (failed.length ? ` Failed: ${failed.join(', ')}` : '');
+}
+
+const forget = (userId) => {
+  for (const [key, job] of pending) {
+    if (job.message.author.id === userId) pending.delete(key);
+  }
+};
+
+async function pCloseTickets(message, args, rest) {
+  if (!allowed(message.member)) return msgReply(message, DENIED);
+
+  const input = String(rest ?? '').trim();
+  if (!input) return msgReply(message, USAGE);
+
+  if (input.toLowerCase() === 'cancel') {
+    forget(message.author.id);
+    return msgReply(message, 'Your request has been cancelled.');
+  }
+
+  const result = select(message.guild, input);
+  if (result.error) return msgReply(message, result.error);
+  if (!result.list.length) return msgReply(message, 'There are no open tickets matching that.');
+
+  const reason = (result.reason || 'Bulk close').slice(0, 500);
+  const shown = result.list.slice(0, 20).map((t) => `${t.id} (<#${t.channelId}>)`).join(', ');
+  const more = result.list.length > 20 ? ` and ${result.list.length - 20} more` : '';
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('bulkclose_approve').setLabel('Approve').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('bulkclose_deny').setLabel('Deny').setStyle(ButtonStyle.Danger)
+  );
+
+  const dm = await dmApprover(
+    message.client,
+    payload(
+      build([
+        `**Bulk close request** from <@${message.author.id}> in **${message.guild.name}**\n` +
+          `Tickets (${result.list.length}): ${shown}${more}\nReason: ${reason}\nExpires in 30 minutes.`,
+        SEP,
+        row,
+      ]),
+      quiet
+    )
+  );
+
+  if (!dm) return msgReply(message, 'I could not DM the approver, so nothing will be closed.');
+
+  forget(message.author.id); // a newer request replaces the old one
+  pending.set(dm.id, {
+    message,
+    ids: result.list.map((t) => t.channelId),
+    reason,
+    expires: Date.now() + APPROVAL_MS,
+  });
+
+  await log(message.client, `<@${message.author.id}> asked to close ${result.list.length} ticket(s). Reason: ${reason}`);
+
+  return msgReply(message, 'Sent for approval. Nothing closes until it is approved.');
+}
+
+function decide(approved) {
+  return async (interaction) => {
+    if (interaction.user.id !== config.tickets.approverId) {
+      return reply(interaction, 'You cannot approve this.');
+    }
+
+    const job = pending.get(interaction.message.id);
+    pending.delete(interaction.message.id);
+
+    if (!job || Date.now() > job.expires) {
+      return interaction.update(editPayload(notice('This request has expired or was replaced.')));
+    }
+
+    await interaction.update(
+      editPayload(notice(approved ? `Approved. Closing ${job.ids.length} ticket(s)...` : 'Denied. Nothing was closed.'))
+    );
+
+    const { message } = job;
+    const who = `<@${message.author.id}>`;
+
+    let outcome = 'Your bulk close request was denied.';
+
+    if (approved) {
+      // The requester may have lost the role while waiting
+      const member = await message.guild.members.fetch(message.author.id).catch(() => null);
+
+      outcome = member && allowed(member)
+        ? await run(message, job.ids, job.reason)
+        : 'Not closed: the requester no longer has the High Ranking role.';
+
+      await interaction.followUp(payload(notice(outcome))).catch(() => null);
+    }
+
+    await log(message.client, `Bulk close by ${who} ${approved ? 'approved' : 'denied'}. ${outcome}`);
+
+    // The command channel may have been one of the closed tickets
+    return msgReply(message, outcome).catch(() => null);
+  };
+}
+
+async function pTicketLock(message, args, rest) {
+  if (!allowed(message.member)) return msgReply(message, DENIED);
+
+  const reason = String(rest ?? '').trim().slice(0, 500);
+  if (!reason) return msgReply(message, 'You must give a reason: `>ticketlock <reason>`');
+
+  desk.lock(reason);
+  const note = await announce(message, `Tickets **locked** by <@${message.author.id}>. Reason: ${reason}`);
+
+  return msgReply(message, `New tickets are now locked.${note}`);
+}
+
+async function pTicketUnlock(message) {
+  if (!allowed(message.member)) return msgReply(message, DENIED);
+  if (!desk.isLocked()) return msgReply(message, 'Tickets are not locked.');
+
+  desk.unlock();
+  const note = await announce(message, `Tickets **unlocked** by <@${message.author.id}>.`);
+
+  return msgReply(message, `Tickets are open again.${note}`);
+}
+
+module.exports = {
+  prefixCommands: {
+    closetickets: pCloseTickets,
+    ticketlock: pTicketLock,
+    ticketunlock: pTicketUnlock,
+  },
+  buttons: {
+    bulkclose_approve: decide(true),
+    bulkclose_deny: decide(false),
+  },
+};

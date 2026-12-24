@@ -36,6 +36,7 @@ const {
 } = require('../lib/tickets');
 
 const ai = require('../lib/ai');
+const desk = require('../lib/desk');
 
 const cleanName = (s) =>
   s.toLowerCase().replace(/[^a-z0-9-_]/g, '').slice(0, 25) || 'ticket';
@@ -56,6 +57,8 @@ const textInput = (id, label, style, { required = true, max = 500 } = {}) =>
 
 function openModal(key) {
   return async (interaction) => {
+    if (desk.isLocked()) return reply(interaction, desk.lockMessage());
+
     // One open ticket per person
     const tickets = loadTickets();
     let changed = false;
@@ -103,6 +106,9 @@ function ticketButtons() {
 
 function createTicket(key) {
   return async (interaction) => {
+    // Catches forms that were already open when tickets got locked
+    if (desk.isLocked()) return reply(interaction, desk.lockMessage());
+
     await interaction.reply(payload(notice('Creating your ticket...'), { ephemeral: true }));
 
     const type = types[key];
@@ -211,7 +217,7 @@ function createTicket(key) {
           { allowedMentions: { roles: type.roleIds } }
         )
       );
-    } else if (ai.isEnabled(key)) {
+    } else if (!config.ai.paused && ai.isEnabled(key)) {
       // The AI answers in its own message under the panel. It runs in the background
       // so the opener gets their ticket link straight away.
       ai.postResponse(channel, id).catch((error) =>
@@ -497,7 +503,9 @@ async function pSupportPanel(message) {
         rows: [row],
       }),
       card({
-        text: config.tickets.optOutText || DEFAULT_OPT_OUT_TEXT,
+        text: config.ai.paused
+          ? '### AI Assistance\nThe AI assistant is paused for now.'
+          : config.tickets.optOutText || DEFAULT_OPT_OUT_TEXT,
         rows: [optRow],
         footer: false,
       }),

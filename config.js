@@ -253,6 +253,13 @@ module.exports = {
       '**Spam pinging** - Spam pinging staff can lead to your ticket being closed.\n\n' +
       'If you do not agree, do not open a ticket.',
 
+    // ONLY these roles can use >closetickets, >ticketlock and >ticketunlock.
+    // Set to the High Ranking Team role.
+    bulkCloseRoleIds: ['1566066035218448454'],
+
+    // Gets a DM for every lock and unlock, and must approve every >closetickets.
+    approverId: '1347447934597464089',
+
     // Which roles can see and manage each type of ticket.
     types: {
       general:         { label: 'General',          roleIds: ['1566066035189354590'] },
@@ -270,6 +277,9 @@ module.exports = {
   // Staff can change the on/off switches live with /ai or >ai, and add notes with /ai note add.
   // ==========================================
   ai: {
+    // true stops all automatic AI replies, even if /ai power is on. Set to false to bring it back.
+    paused: false,
+
     // Master switch (/ai power overrides this without editing the file)
     enabled: true,
 
